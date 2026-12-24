@@ -40,11 +40,12 @@ object MediaModule {
     @Singleton
     fun provideLoadControl(): LoadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            15000, // minBufferMs
-            10 * 60 * 1000, // maxBufferMs (10 mins, enough to pre-fetch next 2 songs)
-            100,   // bufferForPlaybackMs (Instant initial playback start <100ms!)
-            500    // bufferForPlaybackAfterRebufferMs
+            30_000, // minBufferMs
+            120_000, // maxBufferMs (matches vivi-music: avoids 10-min greedy over-buffering)
+            1_500,   // bufferForPlaybackMs (fast start without immediate underrun stutter)
+            2_500    // bufferForPlaybackAfterRebufferMs
         )
+        .setBackBuffer(30_000, false)
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
 
@@ -75,7 +76,30 @@ object MediaModule {
             .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
             .followRedirects(true)
             .followSslRedirects(true)
+            .dns(object : okhttp3.Dns {
+                override fun lookup(hostname: String): List<java.net.InetAddress> {
+                    val addresses = okhttp3.Dns.SYSTEM.lookup(hostname)
+                    return when (com.music.innertube.YouTube.ipVersion) {
+                        com.music.innertube.models.IpVersion.IPV4 ->
+                            addresses.filterIsInstance<java.net.Inet4Address>().ifEmpty { addresses }
+                        com.music.innertube.models.IpVersion.IPV6 ->
+                            addresses.filterIsInstance<java.net.Inet6Address>().ifEmpty { addresses }
+                        com.music.innertube.models.IpVersion.AUTO -> {
+                            val ipv4 = addresses.filterIsInstance<java.net.Inet4Address>()
+                            val ipv6 = addresses.filterIsInstance<java.net.Inet6Address>()
+                            ipv4 + ipv6
+                        }
+                    }
+                }
+            })
             .proxy(com.music.innertube.YouTube.proxy)
+            .proxyAuthenticator { _, response ->
+                com.music.innertube.YouTube.proxyAuth?.let { auth ->
+                    response.request.newBuilder()
+                        .header("Proxy-Authorization", auth)
+                        .build()
+                } ?: response.request
+            }
             .build()
 
         val okHttpDataSourceFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(okHttpClient)

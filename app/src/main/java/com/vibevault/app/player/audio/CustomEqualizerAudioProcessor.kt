@@ -288,16 +288,20 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
 
     override fun isActive(): Boolean = isActive
 
-    private var queueInputCounter = 0L
+    private fun isNeutralDsp(): Boolean {
+        val hasActiveReverb = revEnabled && revMix > 0.001f
+        if (hasActiveReverb || isMonoVal || balanceVal != 0.0 || kotlin.math.abs(volumeGain - 1.0) > 0.001) {
+            return false
+        }
+        if (!equalizerEnabled) return true
+        val hasNonZeroGain = bandFilters.any { kotlin.math.abs(it.gain) > 0.01 }
+        val hasPreampOffset = kotlin.math.abs(effectivePreampGain - 1.0) > 0.001
+        return !hasNonZeroGain && !hasPreampOffset
+    }
 
     override fun queueInput(input: ByteBuffer) {
         val inputSize = input.remaining()
         if (inputSize == 0) return
-
-        queueInputCounter++
-        if (queueInputCounter % 500 == 0L) {
-            Log.d("EQ_DEBUG", "queueInput #$queueInputCounter: inputSize=$inputSize, eqEnabled=$equalizerEnabled, encoding=$encoding, channels=$channelCount, preampGain=${String.format("%.4f", effectivePreampGain)}, gains=${currentGains.map { String.format("%.1f", it) }}")
-        }
 
         if (buffer.capacity() < inputSize) {
             buffer = ByteBuffer.allocateDirect(inputSize).order(ByteOrder.nativeOrder())
@@ -305,7 +309,10 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
             buffer.clear()
         }
 
-        if (!equalizerEnabled && !(reverb?.enabled == true && reverb?.mix ?: 0f > 0.001f)) {
+        if (isNeutralDsp()) {
+            // Fast zero-math copy path when EQ/tone/reverb/balance/volume are neutral
+            buffer.put(input)
+        } else if (!equalizerEnabled && !(reverb?.enabled == true && (reverb?.mix ?: 0f) > 0.001f)) {
             processBypassAudio(input, buffer)
         } else {
             processEqualizedAudio(input, buffer)
@@ -365,9 +372,12 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
 
                     if (equalizerEnabled) {
                         for (i in filters.indices) {
-                            filters[i].processStereo(l, r)
-                            l = filters[i].lastOutputLeft
-                            r = filters[i].lastOutputRight
+                            val f = filters[i]
+                            if (kotlin.math.abs(f.gain) > 0.01) {
+                                f.processStereo(l, r)
+                                l = f.lastOutputLeft
+                                r = f.lastOutputRight
+                            }
                         }
                     }
 
@@ -396,7 +406,10 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
                     var s = input.getFloat().toDouble()
                     if (equalizerEnabled) {
                         for (i in filters.indices) {
-                            s = filters[i].processSample(s)
+                            val f = filters[i]
+                            if (kotlin.math.abs(f.gain) > 0.01) {
+                                s = f.processSample(s)
+                            }
                         }
                     }
                     if (rev != null && rev.enabled && rev.mix > 0.001f) {
@@ -427,9 +440,12 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
 
                     if (equalizerEnabled) {
                         for (i in filters.indices) {
-                            filters[i].processStereo(l, r)
-                            l = filters[i].lastOutputLeft
-                            r = filters[i].lastOutputRight
+                            val f = filters[i]
+                            if (kotlin.math.abs(f.gain) > 0.01) {
+                                f.processStereo(l, r)
+                                l = f.lastOutputLeft
+                                r = f.lastOutputRight
+                            }
                         }
                     }
 
@@ -462,7 +478,10 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
 
                     if (equalizerEnabled) {
                         for (i in filters.indices) {
-                            s = filters[i].processSample(s)
+                            val f = filters[i]
+                            if (kotlin.math.abs(f.gain) > 0.01) {
+                                s = f.processSample(s)
+                            }
                         }
                     }
 

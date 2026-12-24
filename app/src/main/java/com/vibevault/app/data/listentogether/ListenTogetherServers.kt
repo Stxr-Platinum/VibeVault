@@ -13,23 +13,26 @@ data class ListenTogetherServer(
     val name: String,
     val url: String,
     val location: String,
-    val operator: String
+    val operator: String,
+    val roomCodeLength: Int = 8
 )
 
 object ListenTogetherServers {
     private const val ServersJson = """
         [
           {
+            "name": "VibeVault Listen Together",
+            "url": "wss://listen-togather.onrender.com",
+            "location": "Global",
+            "operator": "VibeVault",
+            "roomCodeLength": 6
+          },
+          {
             "name": "Hugging Face Sync",
             "url": "wss://devilmi-vivi-music-listen-together.hf.space",
             "location": "Global",
-            "operator": "VIVIDH"
-          },
-          {
-            "name": "ViviMusic Sync Server",
-            "url": "wss://vivimusic-listen-together.onrender.com",
-            "location": "USA",
-            "operator": "Vividh"
+            "operator": "VIVIDH",
+            "roomCodeLength": 8
           }
         ]
     """

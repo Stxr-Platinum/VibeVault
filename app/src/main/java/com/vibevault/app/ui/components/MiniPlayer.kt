@@ -69,7 +69,6 @@ fun MiniPlayer(
 ) {
     val currentTrack by playerViewModel.currentTrack.collectAsStateWithLifecycle()
     val isPlaying by playerViewModel.isPlaying.collectAsStateWithLifecycle()
-    val position by playerViewModel.currentPosition.collectAsStateWithLifecycle()
     val duration by playerViewModel.duration.collectAsStateWithLifecycle()
     val listenTogetherRole by playerViewModel.listenTogetherRole.collectAsStateWithLifecycle()
     val isListenTogetherGuest = listenTogetherRole == com.vibevault.app.data.listentogether.RoomRole.GUEST
@@ -297,14 +296,11 @@ fun MiniPlayer(
                                 .clip(CircleShape),
                             contentScale = ContentScale.Crop
                         )
-                        // Progress ring overlay
+                        // Progress ring overlay (isolated so 250ms ticks don't recompose MiniPlayer)
                         if (duration > 0) {
-                            CircularProgressIndicator(
-                                progress = { (position.toFloat() / duration).coerceIn(0f, 1f) },
-                                modifier = Modifier.fillMaxSize(),
-                                color = MaterialTheme.colorScheme.primary,
-                                trackColor = Color.Transparent,
-                                strokeWidth = 2.dp
+                            MiniPlayerProgressRing(
+                                positionFlow = playerViewModel.currentPosition,
+                                duration = duration
                             )
                         }
                     }
@@ -402,25 +398,20 @@ fun MiniPlayerBackgroundLayer(
     
     when (style) {
         PlayerBackgroundStyle.BLUR -> {
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(track?.albumImageUrl)
-                        .size(128)
-                        .allowHardware(false)
-                        .build(),
+            val blurredBitmap = com.vibevault.app.ui.screens.player.rememberArtworkBlurBitmap(track?.albumImageUrl)
+            if (blurredBitmap != null) {
+                androidx.compose.foundation.Image(
+                    bitmap = blurredBitmap,
                     contentDescription = null,
                     contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(30.dp)
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color.Black.copy(alpha = 0.45f))
+                    modifier = Modifier.fillMaxSize()
                 )
             }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.45f))
+            )
         }
         PlayerBackgroundStyle.GRADIENT -> {
             if (gradientColors.isNotEmpty()) {
@@ -495,6 +486,7 @@ fun MiniPlayerBackgroundLayer(
             }
         }
         PlayerBackgroundStyle.LIVE_MESH -> {
+            val blurredBitmap = com.vibevault.app.ui.screens.player.rememberArtworkBlurBitmap(track?.albumImageUrl)
             val infiniteTransition = rememberInfiniteTransition(label = "liveMesh")
             val rotation = infiniteTransition.animateFloat(
                 initialValue = 0f,
@@ -514,25 +506,37 @@ fun MiniPlayerBackgroundLayer(
                         scaleY = 1.5f
                     }
             ) {
-                val matrix = remember { ColorMatrix().apply { setToSaturation(1.6f) } }
-                AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(track?.albumImageUrl)
-                        .size(128)
-                        .allowHardware(false)
-                        .build(),
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    colorFilter = ColorFilter.colorMatrix(matrix),
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .blur(40.dp)
-                        .graphicsLayer { rotationZ = rotation.value }
-                )
+                if (blurredBitmap != null) {
+                    val matrix = remember { ColorMatrix().apply { setToSaturation(1.6f) } }
+                    androidx.compose.foundation.Image(
+                        bitmap = blurredBitmap,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        colorFilter = ColorFilter.colorMatrix(matrix),
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { rotationZ = rotation.value }
+                    )
+                }
                 Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
             }
         }
         else -> {}
     }
+}
+
+@Composable
+private fun MiniPlayerProgressRing(
+    positionFlow: kotlinx.coroutines.flow.StateFlow<Long>,
+    duration: Long
+) {
+    val position by positionFlow.collectAsStateWithLifecycle()
+    CircularProgressIndicator(
+        progress = { (position.toFloat() / duration).coerceIn(0f, 1f) },
+        modifier = Modifier.fillMaxSize(),
+        color = MaterialTheme.colorScheme.primary,
+        trackColor = Color.Transparent,
+        strokeWidth = 2.dp
+    )
 }
 

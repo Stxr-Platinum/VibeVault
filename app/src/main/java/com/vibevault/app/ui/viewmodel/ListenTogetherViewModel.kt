@@ -62,6 +62,17 @@ class ListenTogetherViewModel @Inject constructor(
                     }
                     is com.vibevault.app.data.listentogether.ListenTogetherEvent.RoomCreated -> {
                         isCreatingRoom.value = false
+                        joinErrorMessage.value = null
+                    }
+                    is com.vibevault.app.data.listentogether.ListenTogetherEvent.ServerError -> {
+                        isCreatingRoom.value = false
+                        isJoiningRoom.value = false
+                        joinErrorMessage.value = event.message
+                    }
+                    is com.vibevault.app.data.listentogether.ListenTogetherEvent.ConnectionError -> {
+                        isCreatingRoom.value = false
+                        isJoiningRoom.value = false
+                        joinErrorMessage.value = event.error
                     }
                     else -> {}
                 }

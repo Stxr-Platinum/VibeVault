@@ -100,7 +100,6 @@ fun PlayerScreen(
 ) {
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
-    val position by viewModel.currentPosition.collectAsStateWithLifecycle()
     val duration by viewModel.duration.collectAsStateWithLifecycle()
     val audioFormatInfo by viewModel.audioFormatInfo.collectAsStateWithLifecycle()
     val listenTogetherRole by viewModel.listenTogetherRole.collectAsStateWithLifecycle()
@@ -474,9 +473,10 @@ fun PlayerScreen(
                                 .fillMaxWidth()
                                 .weight(1f)
                         ) {
+                            val inlinePos by viewModel.currentPosition.collectAsStateWithLifecycle()
                             InlineLyricsView(
                                 track = track,
-                                positionMs = position,
+                                positionMs = inlinePos,
                                 onSeekTo = { viewModel.seekTo(it) },
                                 lyricsEntries = lyricsList,
                                 isLoadingLyrics = isLoadingLyrics,
@@ -807,204 +807,36 @@ fun PlayerScreen(
 
                 if (!useNewPlayerDesign && !useMinimalisticPlayerDesign && !showInlineLyrics) {
                     Spacer(Modifier.height(6.dp))
-                    BitChordLiveLyricStrip(
+                    PlayerLiveLyricStripSection(
                         lyricsList = lyricsList,
                         isLoadingLyrics = isLoadingLyrics,
-                        positionMs = position,
+                        positionFlow = viewModel.currentPosition,
                         isPlaying = isPlaying,
                         durationMs = duration,
                         trackKey = track.id,
-                        onClick = { showInlineLyrics = true },
-                        modifier = Modifier.fillMaxWidth()
+                        onClick = { showInlineLyrics = true }
                     )
                     Spacer(Modifier.height(2.dp))
                 } else {
                     Spacer(Modifier.height(if (useMinimalisticPlayerDesign) 12.dp else if (!useNewPlayerDesign) 6.dp else 16.dp))
                 }
 
-                // Progress Bar
-                var isDragging by remember { mutableStateOf(false) }
-                var dragPosition by remember { mutableStateOf(0f) }
-                
-                // Use duration from viewModel or fallback to track.durationMs
-                val safeDuration = (if (duration > 0) duration else track.durationMs).toFloat().coerceAtLeast(1f)
-                val displayPosition = if (isDragging) dragPosition else position.toFloat()
-
-                val activeSliderColor = if (useNewPlayerDesign) Color.White else Color.White.copy(alpha = 0.7f)
-                val inactiveSliderColor = if (useNewPlayerDesign) Color.White.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.3f)
-
-                if (!useNewPlayerDesign && !useMinimalisticPlayerDesign && sliderStyle == SliderStyle.DEFAULT) {
-                    BitChordThinSlider(
-                        value = (displayPosition / safeDuration).coerceIn(0f, 1f),
-                        onValueChange = { fraction ->
-                            isDragging = true
-                            dragPosition = fraction * safeDuration
-                        },
-                        onValueChangeFinished = {
-                            isDragging = false
-                            if (!isListenTogetherGuest) {
-                                viewModel.seekTo(dragPosition.toLong())
-                            }
-                        },
-                        idleHeight = 6.dp,
-                        activeHeight = 10.dp,
-                        activeColor = Color.White.copy(alpha = 0.95f),
-                        inactiveColor = Color.White.copy(alpha = 0.25f)
-                    )
-                } else {
-                    when (sliderStyle) {
-                        SliderStyle.DEFAULT -> {
-                            Slider(
-                                value = displayPosition.coerceIn(0f, safeDuration),
-                                onValueChange = { 
-                                    isDragging = true
-                                    dragPosition = it
-                                },
-                                onValueChangeFinished = {
-                                    isDragging = false
-                                    if (!isListenTogetherGuest) {
-                                        viewModel.seekTo(dragPosition.toLong())
-                                    }
-                                },
-                                valueRange = 0f..safeDuration,
-                                colors = SliderDefaults.colors(
-                                    thumbColor = activeSliderColor,
-                                    activeTrackColor = activeSliderColor,
-                                    inactiveTrackColor = inactiveSliderColor
-                                )
-                            )
-                        }
-                        SliderStyle.SLIM -> {
-                            val trackInteractionSource = remember { MutableInteractionSource() }
-                            val isTrackDragged by trackInteractionSource.collectIsDraggedAsState()
-                            val isTrackPressed by trackInteractionSource.collectIsPressedAsState()
-                            val isTrackActive = (isTrackDragged || isTrackPressed) && !useNewPlayerDesign
-
-                            val trackHeight by animateDpAsState(
-                                targetValue = if (isTrackActive) 16.dp else 10.dp,
-                                animationSpec = spring(
-                                    dampingRatio = Spring.DampingRatioMediumBouncy,
-                                    stiffness = Spring.StiffnessMedium
-                                ),
-                                label = "trackHeight"
-                            )
-
-                            Slider(
-                                value = displayPosition.coerceIn(0f, safeDuration),
-                                onValueChange = { 
-                                    isDragging = true
-                                    dragPosition = it
-                                },
-                                onValueChangeFinished = {
-                                    isDragging = false
-                                    if (!isListenTogetherGuest) {
-                                        viewModel.seekTo(dragPosition.toLong())
-                                    }
-                                },
-                                valueRange = 0f..safeDuration,
-                                interactionSource = trackInteractionSource,
-                                thumb = { Spacer(modifier = Modifier.size(0.dp)) },
-                                track = { sliderState ->
-                                    com.vibevault.app.ui.components.PlayerSliderTrack(
-                                        sliderState = sliderState,
-                                        trackHeight = trackHeight,
-                                        colors = com.vibevault.app.ui.theme.PlayerSliderColors.getSliderColors(
-                                            activeColor = activeSliderColor,
-                                            playerBackground = playerBackground,
-                                            useDarkTheme = true
-                                        )
-                                    )
-                                }
-                            )
-                        }
-                        SliderStyle.WAVY -> {
-                            if (squigglySlider) {
-                                com.vibevault.app.ui.components.SquigglySlider(
-                                    value = displayPosition.coerceIn(0f, safeDuration),
-                                    onValueChange = { 
-                                        isDragging = true
-                                        dragPosition = it
-                                    },
-                                    onValueChangeFinished = {
-                                        isDragging = false
-                                        if (!isListenTogetherGuest) {
-                                            viewModel.seekTo(dragPosition.toLong())
-                                        }
-                                    },
-                                    valueRange = 0f..safeDuration,
-                                    isPlaying = isPlaying,
-                                    colors = com.vibevault.app.ui.theme.PlayerSliderColors.getSliderColors(
-                                        activeColor = activeSliderColor,
-                                        playerBackground = playerBackground,
-                                        useDarkTheme = true
-                                    )
-                                )
-                            } else {
-                                com.vibevault.app.ui.components.WavySlider(
-                                    value = displayPosition.coerceIn(0f, safeDuration),
-                                    onValueChange = { 
-                                        isDragging = true
-                                        dragPosition = it
-                                    },
-                                    onValueChangeFinished = {
-                                        isDragging = false
-                                        if (!isListenTogetherGuest) {
-                                            viewModel.seekTo(dragPosition.toLong())
-                                        }
-                                    },
-                                    valueRange = 0f..safeDuration,
-                                    isPlaying = isPlaying,
-                                    colors = com.vibevault.app.ui.theme.PlayerSliderColors.getSliderColors(
-                                        activeColor = activeSliderColor,
-                                        playerBackground = playerBackground,
-                                        useDarkTheme = true
-                                    )
-                                )
-                            }
-                        }
-                    }
-                }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        formatTime(displayPosition.toLong()),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.55f)
-                    )
-
-                    if (!useMinimalisticPlayerDesign) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center,
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(8.dp))
-                                .clickable { showSongDetailsDialog = true }
-                                .padding(horizontal = 4.dp, vertical = 2.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Rounded.Headphones,
-                                contentDescription = null,
-                                tint = Color.White.copy(alpha = 0.55f),
-                                modifier = Modifier.size(13.dp)
-                            )
-                            Spacer(Modifier.width(4.dp))
-                            Text(
-                                text = audioFormatInfo,
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = Color.White.copy(alpha = 0.55f)
-                            )
-                        }
-                    }
-
-                    Text(
-                        formatTime(safeDuration.toLong()),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = Color.White.copy(alpha = 0.55f)
-                    )
-                }
+                // Isolated Progress Bar so 250ms position ticks never recompose PlayerScreen/backgrounds
+                PlayerProgressSection(
+                    positionFlow = viewModel.currentPosition,
+                    durationMs = duration,
+                    trackDurationMs = track.durationMs,
+                    isPlaying = isPlaying,
+                    isListenTogetherGuest = isListenTogetherGuest,
+                    useNewPlayerDesign = useNewPlayerDesign,
+                    useMinimalisticPlayerDesign = useMinimalisticPlayerDesign,
+                    sliderStyle = sliderStyle,
+                    squigglySlider = squigglySlider,
+                    playerBackground = playerBackground,
+                    audioFormatInfo = audioFormatInfo,
+                    onSeekTo = { viewModel.seekTo(it) },
+                    onShowSongDetails = { showSongDetailsDialog = true }
+                )
 
                 Spacer(Modifier.height(if (useMinimalisticPlayerDesign) 12.dp else if (!useNewPlayerDesign) 14.dp else 20.dp))
 
@@ -1766,6 +1598,230 @@ fun formatTime(ms: Long): String {
 }
 
 @Composable
+private fun PlayerLiveLyricStripSection(
+    lyricsList: List<com.vibevault.app.data.lyrics.LyricsEntry>,
+    isLoadingLyrics: Boolean,
+    positionFlow: kotlinx.coroutines.flow.StateFlow<Long>,
+    isPlaying: Boolean,
+    durationMs: Long,
+    trackKey: String,
+    onClick: () -> Unit,
+) {
+    val position by positionFlow.collectAsStateWithLifecycle()
+    BitChordLiveLyricStrip(
+        lyricsList = lyricsList,
+        isLoadingLyrics = isLoadingLyrics,
+        positionMs = position,
+        isPlaying = isPlaying,
+        durationMs = durationMs,
+        trackKey = trackKey,
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth()
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PlayerProgressSection(
+    positionFlow: kotlinx.coroutines.flow.StateFlow<Long>,
+    durationMs: Long,
+    trackDurationMs: Long,
+    isPlaying: Boolean,
+    isListenTogetherGuest: Boolean,
+    useNewPlayerDesign: Boolean,
+    useMinimalisticPlayerDesign: Boolean,
+    sliderStyle: SliderStyle,
+    squigglySlider: Boolean,
+    playerBackground: PlayerBackgroundStyle,
+    audioFormatInfo: String,
+    onSeekTo: (Long) -> Unit,
+    onShowSongDetails: () -> Unit,
+) {
+    val position by positionFlow.collectAsStateWithLifecycle()
+    var isDragging by remember { mutableStateOf(false) }
+    var dragPosition by remember { mutableStateOf(0f) }
+
+    val safeDuration = (if (durationMs > 0) durationMs else trackDurationMs).toFloat().coerceAtLeast(1f)
+    val displayPosition = if (isDragging) dragPosition else position.toFloat()
+
+    val activeSliderColor = if (useNewPlayerDesign) Color.White else Color.White.copy(alpha = 0.7f)
+    val inactiveSliderColor = if (useNewPlayerDesign) Color.White.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.3f)
+
+    if (!useNewPlayerDesign && !useMinimalisticPlayerDesign && sliderStyle == SliderStyle.DEFAULT) {
+        BitChordThinSlider(
+            value = (displayPosition / safeDuration).coerceIn(0f, 1f),
+            onValueChange = { fraction ->
+                isDragging = true
+                dragPosition = fraction * safeDuration
+            },
+            onValueChangeFinished = {
+                isDragging = false
+                if (!isListenTogetherGuest) {
+                    onSeekTo(dragPosition.toLong())
+                }
+            },
+            idleHeight = 6.dp,
+            activeHeight = 10.dp,
+            activeColor = Color.White.copy(alpha = 0.95f),
+            inactiveColor = Color.White.copy(alpha = 0.25f)
+        )
+    } else {
+        when (sliderStyle) {
+            SliderStyle.DEFAULT -> {
+                Slider(
+                    value = displayPosition.coerceIn(0f, safeDuration),
+                    onValueChange = {
+                        isDragging = true
+                        dragPosition = it
+                    },
+                    onValueChangeFinished = {
+                        isDragging = false
+                        if (!isListenTogetherGuest) {
+                            onSeekTo(dragPosition.toLong())
+                        }
+                    },
+                    valueRange = 0f..safeDuration,
+                    colors = SliderDefaults.colors(
+                        thumbColor = activeSliderColor,
+                        activeTrackColor = activeSliderColor,
+                        inactiveTrackColor = inactiveSliderColor
+                    )
+                )
+            }
+            SliderStyle.SLIM -> {
+                val trackInteractionSource = remember { MutableInteractionSource() }
+                val isTrackDragged by trackInteractionSource.collectIsDraggedAsState()
+                val isTrackPressed by trackInteractionSource.collectIsPressedAsState()
+                val isTrackActive = (isTrackDragged || isTrackPressed) && !useNewPlayerDesign
+
+                val trackHeight by animateDpAsState(
+                    targetValue = if (isTrackActive) 16.dp else 10.dp,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioMediumBouncy,
+                        stiffness = Spring.StiffnessMedium
+                    ),
+                    label = "trackHeight"
+                )
+
+                Slider(
+                    value = displayPosition.coerceIn(0f, safeDuration),
+                    onValueChange = {
+                        isDragging = true
+                        dragPosition = it
+                    },
+                    onValueChangeFinished = {
+                        isDragging = false
+                        if (!isListenTogetherGuest) {
+                            onSeekTo(dragPosition.toLong())
+                        }
+                    },
+                    valueRange = 0f..safeDuration,
+                    interactionSource = trackInteractionSource,
+                    thumb = { Spacer(modifier = Modifier.size(0.dp)) },
+                    track = { sliderState ->
+                        com.vibevault.app.ui.components.PlayerSliderTrack(
+                            sliderState = sliderState,
+                            trackHeight = trackHeight,
+                            colors = com.vibevault.app.ui.theme.PlayerSliderColors.getSliderColors(
+                                activeColor = activeSliderColor,
+                                playerBackground = playerBackground,
+                                useDarkTheme = true
+                            )
+                        )
+                    }
+                )
+            }
+            SliderStyle.WAVY -> {
+                if (squigglySlider) {
+                    com.vibevault.app.ui.components.SquigglySlider(
+                        value = displayPosition.coerceIn(0f, safeDuration),
+                        onValueChange = {
+                            isDragging = true
+                            dragPosition = it
+                        },
+                        onValueChangeFinished = {
+                            isDragging = false
+                            if (!isListenTogetherGuest) {
+                                onSeekTo(dragPosition.toLong())
+                            }
+                        },
+                        valueRange = 0f..safeDuration,
+                        isPlaying = isPlaying,
+                        colors = com.vibevault.app.ui.theme.PlayerSliderColors.getSliderColors(
+                            activeColor = activeSliderColor,
+                            playerBackground = playerBackground,
+                            useDarkTheme = true
+                        )
+                    )
+                } else {
+                    com.vibevault.app.ui.components.WavySlider(
+                        value = displayPosition.coerceIn(0f, safeDuration),
+                        onValueChange = {
+                            isDragging = true
+                            dragPosition = it
+                        },
+                        onValueChangeFinished = {
+                            isDragging = false
+                            if (!isListenTogetherGuest) {
+                                onSeekTo(dragPosition.toLong())
+                            }
+                        },
+                        valueRange = 0f..safeDuration,
+                        isPlaying = isPlaying,
+                        colors = com.vibevault.app.ui.theme.PlayerSliderColors.getSliderColors(
+                            activeColor = activeSliderColor,
+                            playerBackground = playerBackground,
+                            useDarkTheme = true
+                        )
+                    )
+                }
+            }
+        }
+    }
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            formatTime(displayPosition.toLong()),
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.55f)
+        )
+
+        if (!useMinimalisticPlayerDesign) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { onShowSongDetails() }
+                    .padding(horizontal = 4.dp, vertical = 2.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Headphones,
+                    contentDescription = null,
+                    tint = Color.White.copy(alpha = 0.55f),
+                    modifier = Modifier.size(13.dp)
+                )
+                Spacer(Modifier.width(4.dp))
+                Text(
+                    text = audioFormatInfo,
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White.copy(alpha = 0.55f)
+                )
+            }
+        }
+
+        Text(
+            formatTime(safeDuration.toLong()),
+            style = MaterialTheme.typography.labelSmall,
+            color = Color.White.copy(alpha = 0.55f)
+        )
+    }
+}
+
+@Composable
 fun FullPlayerBackgroundLayer(
     playerBackground: PlayerBackgroundStyle,
     track: com.vibevault.app.domain.model.Track?,
@@ -1777,82 +1833,56 @@ fun FullPlayerBackgroundLayer(
 
     when (playerBackground) {
         PlayerBackgroundStyle.BLUR -> {
-            AnimatedContent(
-                targetState = thumbnailUrl,
-                transitionSpec = { fadeIn(tween(800)).togetherWith(fadeOut(tween(800))) },
+            val blurredBitmap = rememberArtworkBlurBitmap(thumbnailUrl)
+            androidx.compose.animation.Crossfade(
+                targetState = blurredBitmap,
+                animationSpec = tween(durationMillis = 320),
                 label = "blurBackground"
-            ) { url ->
-                if (url != null) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(url)
-                                    .size(256, 256)
-                                    .allowHardware(false)
-                                    .build(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .blur(80.dp)
-                            )
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color.Black.copy(alpha = 0.45f))
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color(0xFF121212))
-                            )
-                        }
+            ) { bitmap ->
+                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF121212))) {
+                    if (bitmap != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = bitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
+                        )
                     }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.45f))
+                    )
                 }
             }
         }
         PlayerBackgroundStyle.BLUR_GRADIENT -> {
-            AnimatedContent(
-                targetState = thumbnailUrl,
-                transitionSpec = { fadeIn(tween(1000)).togetherWith(fadeOut(tween(1000))) },
+            val blurredBitmap = rememberArtworkBlurBitmap(thumbnailUrl)
+            androidx.compose.animation.Crossfade(
+                targetState = blurredBitmap,
+                animationSpec = tween(durationMillis = 320),
                 label = "blurGradientBackground"
-            ) { url ->
-                if (url != null) {
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(url)
-                                    .size(256, 256)
-                                    .allowHardware(false)
-                                    .build(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .blur(65.dp)
-                            )
-                        } else {
-                            Box(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .background(Color(0xFF121212))
-                            )
-                        }
-                        val gradientColorStops = com.vibevault.app.ui.theme.PlayerBackgroundColorUtils.buildBlurGradientStops(gradientColors)
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Brush.verticalGradient(colorStops = gradientColorStops))
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.05f))
+            ) { bitmap ->
+                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF121212))) {
+                    if (bitmap != null) {
+                        androidx.compose.foundation.Image(
+                            bitmap = bitmap,
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
+                    val gradientColorStops = com.vibevault.app.ui.theme.PlayerBackgroundColorUtils.buildBlurGradientStops(gradientColors)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Brush.verticalGradient(colorStops = gradientColorStops))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(Color.Black.copy(alpha = 0.05f))
+                    )
                 }
             }
         }
@@ -2151,6 +2181,9 @@ fun FullPlayerBackgroundLayer(
             }
         }
         PlayerBackgroundStyle.LIVE_MESH -> {
+            // Use pre-blurred off-thread ImageBitmap (vivi-music ArtworkBlurEngine) so rotation
+            // animates at 60-120fps without triple 100-120dp RenderEffect blur GPU passes.
+            val blurredBitmap = rememberArtworkBlurBitmap(thumbnailUrl)
             val infiniteTransition = rememberInfiniteTransition(label = "liveMeshRotation")
             val anchorRotation by infiniteTransition.animateFloat(
                 initialValue = 0f,
@@ -2170,110 +2203,72 @@ fun FullPlayerBackgroundLayer(
                 ),
                 label = "fastRotation"
             )
-            val slowRotation by infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = 360f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(60000, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "slowRotation"
-            )
 
-            AnimatedContent(
-                targetState = thumbnailUrl,
-                transitionSpec = { fadeIn(tween(1500)).togetherWith(fadeOut(tween(1500))) },
+            androidx.compose.animation.Crossfade(
+                targetState = blurredBitmap,
+                animationSpec = tween(durationMillis = 450),
                 label = "liveMeshBackground"
-            ) { url ->
-                if (url != null) {
+            ) { bitmap ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(Color(0xFF0A0A0A))
+                ) {
+                    if (bitmap != null) {
+                        val colorFilter = remember {
+                            val m = ColorMatrix()
+                            m.setToSaturation(1.65f)
+                            ColorFilter.colorMatrix(m)
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    scaleX = 1.6f
+                                    scaleY = 1.6f
+                                }
+                        ) {
+                            androidx.compose.foundation.Image(
+                                bitmap = bitmap,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                colorFilter = colorFilter,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer { rotationZ = anchorRotation }
+                            )
+                            androidx.compose.foundation.Image(
+                                bitmap = bitmap,
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                colorFilter = colorFilter,
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .graphicsLayer {
+                                        rotationZ = fastRotation
+                                        alpha = 0.55f
+                                    }
+                            )
+                        }
+                    }
+
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .graphicsLayer {
-                                scaleX = 1.7f
-                                scaleY = 1.7f
-                            }
-                    ) {
-                        val matrix = remember {
-                            val m = ColorMatrix()
-                            m.setToSaturation(1.8f)
-                            m
-                        }
-                        val colorFilter = ColorFilter.colorMatrix(matrix)
-
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(url)
-                                    .size(128, 128)
-                                    .allowHardware(false)
-                                    .build(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                colorFilter = colorFilter,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .blur(100.dp)
-                                    .graphicsLayer { rotationZ = anchorRotation }
-                            )
-
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(url)
-                                    .size(128, 128)
-                                    .allowHardware(false)
-                                    .build(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                colorFilter = colorFilter,
-                                alignment = Alignment.TopStart,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .blur(120.dp)
-                                    .graphicsLayer {
-                                        rotationZ = fastRotation
-                                        alpha = 0.6f
-                                    }
-                            )
-
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(url)
-                                    .size(128, 128)
-                                    .allowHardware(false)
-                                    .build(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                colorFilter = colorFilter,
-                                alignment = Alignment.BottomEnd,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .blur(120.dp)
-                                    .graphicsLayer {
-                                        rotationZ = slowRotation
-                                        alpha = 0.5f
-                                    }
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(Color.Black.copy(alpha = 0.2f))
-                        )
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            Color.Transparent,
-                                            Color.Black.copy(alpha = 0.25f)
-                                        )
+                            .background(Color.Black.copy(alpha = 0.25f))
+                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(
+                                Brush.verticalGradient(
+                                    listOf(
+                                        Color.Transparent,
+                                        Color.Black.copy(alpha = 0.30f)
                                     )
                                 )
-                        )
-                    }
+                            )
+                    )
                 }
             }
         }

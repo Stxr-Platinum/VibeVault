@@ -213,6 +213,10 @@ class ListenTogetherClient @Inject constructor(
     private val _logs = MutableStateFlow<List<LogEntry>>(emptyList())
     val logs: StateFlow<List<LogEntry>> = _logs.asStateFlow()
 
+    private var pingSentTimestamp = 0L
+    private val _pingMs = MutableStateFlow<Long?>(null)
+    val pingMs: StateFlow<Long?> = _pingMs.asStateFlow()
+
     // Event flow
     private val _events = MutableSharedFlow<ListenTogetherEvent>()
     val events: SharedFlow<ListenTogetherEvent> = _events.asSharedFlow()
@@ -378,13 +382,18 @@ class ListenTogetherClient @Inject constructor(
     private var reconnectAttempts = 0
     
     // Session info for reconnection
+    @Volatile
     private var sessionToken: String? = null
+    @Volatile
     private var storedUsername: String? = null
+    @Volatile
     private var storedRoomCode: String? = null
+    @Volatile
     private var wasHost: Boolean = false
     private var sessionStartTime: Long = 0
     
     // Pending actions to execute when connected
+    @Volatile
     private var pendingAction: PendingAction? = null
     
     // Wake lock to keep connection alive when in a room
@@ -419,9 +428,11 @@ class ListenTogetherClient @Inject constructor(
         .build()
 
     private fun getServerUrl(): String {
-        val savedUrl = context.dataStore.get(ListenTogetherServerUrlKey, DEFAULT_SERVER_URL)
-        // If the saved URL is no longer in our list (e.g. Meowery was removed), revert to ViviMusic default
-        return if (ListenTogetherServers.findByUrl(savedUrl) != null) {
+        val savedUrl = context.dataStore.get(ListenTogetherServerUrlKey, DEFAULT_SERVER_URL).trim()
+        // Allow configured servers and valid custom ws/wss URLs, but drop removed/dead defaults
+        val isDeadOrRemoved = savedUrl.contains("meowery", ignoreCase = true) ||
+            savedUrl == "wss://vivimusic-listen-together.onrender.com"
+        return if (!isDeadOrRemoved && (savedUrl.startsWith("wss://") || savedUrl.startsWith("ws://"))) {
             savedUrl
         } else {
             DEFAULT_SERVER_URL
@@ -562,6 +573,8 @@ class ListenTogetherClient @Inject constructor(
         _userId.value = null
         _pendingJoinRequests.value = emptyList()
         _bufferingUsers.value = emptyList()
+        _pingMs.value = null
+        pingSentTimestamp = 0L
         
         // Clear from persistent storage
         clearPersistedSession()
@@ -573,8 +586,12 @@ class ListenTogetherClient @Inject constructor(
     private fun startPingJob() {
         pingJob?.cancel()
         pingJob = scope.launch {
+            // Immediate ping on start to measure baseline latency
+            pingSentTimestamp = System.currentTimeMillis()
+            sendMessageNoPayload(MessageTypes.PING)
             while (true) {
                 delay(PING_INTERVAL_MS)
+                pingSentTimestamp = System.currentTimeMillis()
                 sendMessageNoPayload(MessageTypes.PING)
             }
         }
@@ -705,6 +722,8 @@ class ListenTogetherClient @Inject constructor(
         _connectionState.value = ConnectionState.DISCONNECTED
         _pendingJoinRequests.value = emptyList()
         _bufferingUsers.value = emptyList()
+        _pingMs.value = null
+        pingSentTimestamp = 0L
         
         // If we have a session, try to reconnect
         if (sessionToken != null && _roomState.value != null) {
@@ -765,6 +784,7 @@ class ListenTogetherClient @Inject constructor(
                 sessionToken = null
                 storedRoomCode = null
                 storedUsername = null
+                pendingAction = null
                 _roomState.value = null
                 _role.value = RoomRole.NONE
                 clearPersistedSession()
@@ -1120,7 +1140,11 @@ class ListenTogetherClient @Inject constructor(
                 }
                 
                 MessageTypes.PONG -> {
-                    log(LogLevel.DEBUG, "Pong received")
+                    if (pingSentTimestamp > 0L) {
+                        val latency = (System.currentTimeMillis() - pingSentTimestamp).coerceAtLeast(0L)
+                        _pingMs.value = latency
+                    }
+                    log(LogLevel.DEBUG, "Pong received", "Latency: ${_pingMs.value}ms")
                 }
                 
                 MessageTypes.RECONNECTED -> {
@@ -1207,7 +1231,11 @@ class ListenTogetherClient @Inject constructor(
             val data = codec.encode(type, payload)
             log(LogLevel.DEBUG, "Sending message", "$type (${codec.format.name})")
             
-            val success = webSocket?.send(okio.ByteString.of(*data)) ?: false
+            val success = if (codec.format == MessageFormat.JSON && !codec.compressionEnabled) {
+                webSocket?.send(data.decodeToString()) ?: false
+            } else {
+                webSocket?.send(okio.ByteString.of(*data)) ?: false
+            }
             if (!success) {
                 log(LogLevel.ERROR, "Failed to send message", type)
             }
@@ -1292,6 +1320,8 @@ class ListenTogetherClient @Inject constructor(
         _userId.value = null
         _pendingJoinRequests.value = emptyList()
         _bufferingUsers.value = emptyList()
+        _pingMs.value = null
+        pingSentTimestamp = 0L
         
         // Clear from persistent storage
         clearPersistedSession()

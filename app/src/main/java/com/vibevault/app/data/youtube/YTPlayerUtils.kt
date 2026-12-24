@@ -6,47 +6,34 @@
 package com.vibevault.app.data.youtube
 
 import android.net.ConnectivityManager
-import android.util.Log
-import androidx.media3.common.PlaybackException
 import com.music.innertube.NewPipeExtractor
 import com.music.innertube.YouTube
+import com.music.innertube.models.IpVersion
+import com.music.innertube.models.WatchEndpoint
 import com.music.innertube.models.YouTubeClient
-import com.music.innertube.models.YouTubeClient.Companion.ANDROID_CREATOR
 import com.music.innertube.models.YouTubeClient.Companion.ANDROID_VR_1_43_32
-import com.music.innertube.models.YouTubeClient.Companion.ANDROID_VR_1_61_48
-import com.music.innertube.models.YouTubeClient.Companion.ANDROID_VR_NO_AUTH
-import com.music.innertube.models.YouTubeClient.Companion.IOS
-import com.music.innertube.models.YouTubeClient.Companion.IPADOS
-import com.music.innertube.models.YouTubeClient.Companion.MOBILE
-import com.music.innertube.models.YouTubeClient.Companion.TVHTML5
-import com.music.innertube.models.YouTubeClient.Companion.TVHTML5_SIMPLY_EMBEDDED_PLAYER
-import com.music.innertube.models.YouTubeClient.Companion.WEB
 import com.music.innertube.models.YouTubeClient.Companion.WEB_CREATOR
 import com.music.innertube.models.YouTubeClient.Companion.WEB_REMIX
-import com.music.innertube.models.YouTubeClient.Companion.VISIONOS
-import com.music.innertube.models.YouTubeClient.Companion.TVHTML5_SIMPLY
-import com.music.innertube.models.YouTubeClient.Companion.MWEB
 import com.music.innertube.models.response.PlayerResponse
-import com.music.innertube.models.WatchEndpoint
-import com.music.innertube.models.IpVersion
 import com.music.innertube.strategy.ContentAwareFallbackStrategy
 import com.music.innertube.strategy.ContentHints
 import com.music.jiosaavn.SaavnService
-import com.music.jiosaavn.SaavnSong
+import com.music.jiosaavn.cache.SaavnCache
+import com.music.jiosaavn.matcher.SaavnMatcher
+import com.music.jiosaavn.models.SaavnSong
 import com.vibevault.app.constants.AudioQuality
 import com.vibevault.app.constants.EnableSaavnStreamingKey
-import com.vibevault.app.constants.SaavnAudioQualityKey
 import com.vibevault.app.constants.SaavnAudioQuality
+import com.vibevault.app.constants.SaavnAudioQualityKey
 import com.vibevault.app.utils.BotDetectionMitigator
-import com.vibevault.app.utils.dataStore
-import com.vibevault.app.utils.get
-import com.vibevault.app.utils.getAsync
+import com.vibevault.app.utils.PlaybackLogLevel
+import com.vibevault.app.utils.PlaybackLogManager
 import com.vibevault.app.utils.cipher.CipherDeobfuscator
+import com.vibevault.app.utils.dataStore
+import com.vibevault.app.utils.getAsync
 import com.vibevault.app.utils.potoken.PoTokenGenerator
 import com.vibevault.app.utils.potoken.PoTokenResult
 import com.vibevault.app.utils.sabr.EjsNTransformSolver
-import com.vibevault.app.utils.PlaybackLogLevel
-import com.vibevault.app.utils.PlaybackLogManager
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import okhttp3.Dns
@@ -72,7 +59,11 @@ object YTPlayerUtils {
                 return when (YouTube.ipVersion) {
                     IpVersion.IPV4 -> addresses.filter { it is Inet4Address }.ifEmpty { addresses }
                     IpVersion.IPV6 -> addresses.filter { it is Inet6Address }.ifEmpty { addresses }
-                    IpVersion.AUTO -> addresses
+                    IpVersion.AUTO -> {
+                        val ipv4 = addresses.filterIsInstance<Inet4Address>()
+                        val ipv6 = addresses.filterIsInstance<Inet6Address>()
+                        ipv4 + ipv6
+                    }
                 }
             }
         })
@@ -96,19 +87,7 @@ object YTPlayerUtils {
     private val poTokenGenerator = PoTokenGenerator()
 
     private val MAIN_CLIENT: YouTubeClient = ANDROID_VR_1_43_32
-    private val METADATA_CLIENT: YouTubeClient = WEB_REMIX
     private val fallbackStrategy = ContentAwareFallbackStrategy()
-
-    private val STREAM_FALLBACK_CLIENTS: Array<YouTubeClient> = arrayOf(
-        VISIONOS,
-        ANDROID_VR_1_43_32,
-        MWEB,
-        WEB_REMIX,
-        TVHTML5,
-        TVHTML5_SIMPLY_EMBEDDED_PLAYER,
-        ANDROID_CREATOR,
-        WEB_CREATOR
-    )
 
     data class PlaybackData(
         val audioConfig: PlayerResponse.PlayerConfig.AudioConfig?,
@@ -130,120 +109,22 @@ object YTPlayerUtils {
         connectivityManager: ConnectivityManager,
         context: android.content.Context? = null,
         contentHints: ContentHints = ContentHints(),
+        hintTitle: String? = null,
+        hintArtist: String? = null,
+        hintDurationSec: Int? = null,
     ): Result<PlaybackData> {
         if (context != null) {
             val saavnEnabled = context.dataStore.getAsync(EnableSaavnStreamingKey, true)
             if (saavnEnabled) {
                 Timber.tag(logTag).d("JioSaavn streaming enabled — trying Saavn for videoId=$videoId")
-                val saavnResult = runCatching {
-                    val (currentSong, meta) = coroutineScope {
-                        val nextDeferred = async {
-                            val nextResult = YouTube.next(WatchEndpoint(videoId = videoId)).getOrNull()
-                            nextResult?.items?.getOrNull(nextResult.currentIndex ?: 0)
-                                ?: nextResult?.items?.firstOrNull()
-                        }
-                        val metaDeferred = async {
-                            playerResponseForMetadata(videoId, playlistId).getOrNull()
-                        }
-                        nextDeferred.await() to metaDeferred.await()
-                    }
-
-                    val title = currentSong?.title ?: meta?.videoDetails?.title.orEmpty()
-                    val artistNames: List<String> = if (currentSong?.artists?.isNotEmpty() == true) {
-                        currentSong.artists.map { it.name }
-                    } else {
-                        listOf(meta?.videoDetails?.author.orEmpty().trim()).filter { it.isNotBlank() }
-                    }
-                    val artist = artistNames.joinToString(", ")
-
-                    if (title.isNotBlank() && !com.vibevault.app.utils.TrackMatcher.hasVersionModifier(title)) {
-                        val expectedDuration = meta?.videoDetails?.lengthSeconds?.toIntOrNull()
-                        val albumName = currentSong?.album?.name.orEmpty()
-                        val wantedTitleLower = title.lowercase(java.util.Locale.US)
-                        val wantedArtistsLower = artistNames.map { it.lowercase(java.util.Locale.US) }
-
-                        val primaryQuery = if (albumName.isNotBlank()) "$albumName $title $artist" else "$title $artist"
-                        val fallbackQuery = "$title $artist"
-
-                        suspend fun findMatch(searchQuery: String): SaavnSong? {
-                            if (searchQuery.isBlank()) return null
-                            val rawSongs = SaavnService.searchSongs(searchQuery).getOrNull() ?: return null
-                            return rawSongs.firstOrNull { candidate ->
-                                val candidateTitleLower = candidate.name.lowercase(java.util.Locale.US)
-                                val candidateArtists = candidate.artists.primary.map { it.name.lowercase(java.util.Locale.US) }
-                                val titleMatches = candidateTitleLower == wantedTitleLower
-                                val artistMatches = candidateArtists.sorted() == wantedArtistsLower.sorted()
-                                val durationMatches = if (expectedDuration != null && candidate.duration != null) {
-                                    java.lang.Math.abs(expectedDuration - candidate.duration!!) <= 12
-                                } else {
-                                    true
-                                }
-                                titleMatches && artistMatches && durationMatches
-                            }
-                        }
-
-                        var bestSong = findMatch(primaryQuery)
-                        if (bestSong == null && primaryQuery != fallbackQuery) {
-                            bestSong = findMatch(fallbackQuery)
-                        }
-
-                        if (bestSong != null) {
-                            val qualityKey = context.dataStore.getAsync(SaavnAudioQualityKey, SaavnAudioQuality.QUALITY_320.name)
-                            val quality = runCatching { SaavnAudioQuality.valueOf(qualityKey) }
-                                .getOrDefault(SaavnAudioQuality.QUALITY_320)
-
-                            var resolvedUrl = SaavnService.selectBestUrl(bestSong.downloadUrl, quality.toApiValue())
-                            if (resolvedUrl.isNullOrBlank()) {
-                                resolvedUrl = SaavnService.getBestStreamUrl(bestSong.id, quality.toApiValue())
-                            }
-
-                            if (!resolvedUrl.isNullOrBlank()) {
-                                val contentLength = SaavnService.getContentLength(resolvedUrl)
-                                return@runCatching PlaybackData(
-                                    audioConfig = meta?.playerConfig?.audioConfig,
-                                    videoDetails = meta?.videoDetails,
-                                    playbackTracking = meta?.playbackTracking,
-                                    format = PlayerResponse.StreamingData.Format(
-                                        itag = when (quality) {
-                                            SaavnAudioQuality.QUALITY_320 -> 141
-                                            SaavnAudioQuality.QUALITY_160 -> 140
-                                            SaavnAudioQuality.QUALITY_96 -> 139
-                                        },
-                                        url = resolvedUrl,
-                                        mimeType = "audio/mp4; codecs=\"mp4a.40.2\"",
-                                        bitrate = when (quality) {
-                                            SaavnAudioQuality.QUALITY_320 -> 320_000
-                                            SaavnAudioQuality.QUALITY_160 -> 160_000
-                                            SaavnAudioQuality.QUALITY_96 -> 96_000
-                                        },
-                                        width = null,
-                                        height = null,
-                                        contentLength = contentLength,
-                                        quality = quality.toApiValue(),
-                                        fps = null,
-                                        qualityLabel = null,
-                                        averageBitrate = null,
-                                        audioQuality = quality.toApiValue(),
-                                        approxDurationMs = null,
-                                        audioSampleRate = null,
-                                        audioChannels = null,
-                                        loudnessDb = null,
-                                        lastModified = null,
-                                        signatureCipher = null,
-                                        cipher = null,
-                                        audioTrack = null
-                                    ),
-                                    streamUrl = resolvedUrl,
-                                    streamExpiresInSeconds = 3600,
-                                    streamClient = "JioSaavn",
-                                    isSaavnStream = true
-                                )
-                            }
-                        }
-                    }
-                    null
-                }.getOrNull()
-
+                val saavnResult = resolveSaavnFast(
+                    videoId = videoId,
+                    playlistId = playlistId,
+                    context = context,
+                    hintTitle = hintTitle,
+                    hintArtist = hintArtist,
+                    hintDurationSec = hintDurationSec,
+                )
                 if (saavnResult != null) {
                     return Result.success(saavnResult)
                 }
@@ -251,7 +132,7 @@ object YTPlayerUtils {
         }
 
         val firstAttempt = resolvePlaybackData(videoId, playlistId, audioQuality, connectivityManager, contentHints)
-        
+
         if (firstAttempt.isFailure && YouTube.cookie == null) {
             Timber.tag(TAG).w("Playback failed for guest. Rotating session and retrying...")
             PlaybackLogManager.log(PlaybackLogLevel.BOT, "Playback failed for guest", "Triggering bot detection mitigation")
@@ -260,10 +141,151 @@ object YTPlayerUtils {
             retryResult.onSuccess { BotDetectionMitigator.notifyPlaybackSuccess() }
             return retryResult
         }
-        
+
         firstAttempt.onSuccess { BotDetectionMitigator.notifyPlaybackSuccess() }
         return firstAttempt
     }
+
+    private suspend fun resolveSaavnFast(
+        videoId: String,
+        playlistId: String?,
+        context: android.content.Context,
+        hintTitle: String?,
+        hintArtist: String?,
+        hintDurationSec: Int?,
+    ): PlaybackData? = runCatching {
+        val qualityKey = context.dataStore.getAsync(SaavnAudioQualityKey, SaavnAudioQuality.QUALITY_320.name)
+        val quality = runCatching { SaavnAudioQuality.valueOf(qualityKey) }
+            .getOrDefault(SaavnAudioQuality.QUALITY_320)
+
+        // 1. Fast in-memory match cache hit (<5ms)
+        var bestSong: SaavnSong? = SaavnCache.getMatchedSong(videoId)
+
+        var resolvedTitle = hintTitle?.takeIf {
+            it.isNotBlank() && !it.startsWith("Track ") && it != "Unknown" && it != "Loading..."
+        }
+        var resolvedArtist = hintArtist?.takeIf {
+            it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) && !it.equals("Unknown Artist", ignoreCase = true)
+        }
+        var resolvedDuration = hintDurationSec?.takeIf { it > 0 }
+        var albumName = ""
+        var meta: PlayerResponse? = null
+
+        if (bestSong == null) {
+            // Only hit YouTube metadata endpoints when caller didn't supply usable track hints
+            if (resolvedTitle.isNullOrBlank()) {
+                val (currentSong, fetchedMeta) = coroutineScope {
+                    val nextDeferred = async {
+                        val nextResult = YouTube.next(WatchEndpoint(videoId = videoId)).getOrNull()
+                        nextResult?.items?.getOrNull(nextResult.currentIndex ?: 0)
+                            ?: nextResult?.items?.firstOrNull()
+                    }
+                    val metaDeferred = async {
+                        playerResponseForMetadata(videoId, playlistId).getOrNull()
+                    }
+                    nextDeferred.await() to metaDeferred.await()
+                }
+                meta = fetchedMeta
+                resolvedTitle = currentSong?.title ?: meta?.videoDetails?.title
+                resolvedArtist = if (currentSong?.artists?.isNotEmpty() == true) {
+                    currentSong.artists.joinToString(", ") { it.name }
+                } else {
+                    meta?.videoDetails?.author?.trim()
+                }
+                resolvedDuration = currentSong?.duration ?: meta?.videoDetails?.lengthSeconds?.toIntOrNull()
+                albumName = currentSong?.album?.name.orEmpty()
+            }
+
+            val title = resolvedTitle.orEmpty()
+            if (title.isBlank()) return@runCatching null
+
+            val target = SaavnMatcher.Target(
+                title = title,
+                artist = resolvedArtist.orEmpty(),
+                durationSec = resolvedDuration,
+                album = albumName.ifBlank { null },
+                isVideo = false,
+            )
+
+            val queries = SaavnMatcher.queries(target)
+            for (query in queries) {
+                val rawSongs = SaavnService.searchSongs(query).getOrNull()
+                if (!rawSongs.isNullOrEmpty()) {
+                    val matched = SaavnMatcher.best(rawSongs, target)
+                    if (matched != null) {
+                        bestSong = matched
+                        break
+                    }
+                }
+            }
+
+            if (bestSong != null) {
+                SaavnCache.putMatchedSong(videoId, bestSong)
+            }
+        }
+
+        if (bestSong == null) return@runCatching null
+
+        // 2. Resolve stream URL (check SaavnCache first)
+        var resolvedUrl = SaavnCache.getStreamUrl(bestSong.id, quality.toApiValue())
+        if (resolvedUrl.isNullOrBlank()) {
+            resolvedUrl = SaavnService.selectBestUrl(bestSong.downloadUrl, quality.toApiValue())
+            if (resolvedUrl.isNullOrBlank()) {
+                resolvedUrl = SaavnService.getBestStreamUrl(bestSong.id, quality.toApiValue())
+            }
+            if (!resolvedUrl.isNullOrBlank()) {
+                SaavnCache.putStreamUrl(bestSong.id, quality.toApiValue(), resolvedUrl)
+            }
+        }
+
+        if (resolvedUrl.isNullOrBlank()) return@runCatching null
+
+        // 3. Estimate content length instantaneously without a blocking HTTP ping
+        val bitrateBps = when (quality) {
+            SaavnAudioQuality.QUALITY_320 -> 320_000
+            SaavnAudioQuality.QUALITY_160 -> 160_000
+            SaavnAudioQuality.QUALITY_96 -> 96_000
+        }
+        val durSec = resolvedDuration ?: bestSong.duration
+        val contentLength = durSec?.let { dur -> dur.toLong() * (bitrateBps / 8L) }
+
+        PlaybackData(
+            audioConfig = meta?.playerConfig?.audioConfig,
+            videoDetails = meta?.videoDetails,
+            playbackTracking = meta?.playbackTracking,
+            format = PlayerResponse.StreamingData.Format(
+                itag = when (quality) {
+                    SaavnAudioQuality.QUALITY_320 -> 141
+                    SaavnAudioQuality.QUALITY_160 -> 140
+                    SaavnAudioQuality.QUALITY_96 -> 139
+                },
+                url = resolvedUrl,
+                mimeType = "audio/mp4; codecs=\"mp4a.40.2\"",
+                bitrate = bitrateBps,
+                width = null,
+                height = null,
+                contentLength = contentLength,
+                quality = quality.toApiValue(),
+                fps = null,
+                qualityLabel = null,
+                averageBitrate = null,
+                audioQuality = quality.toApiValue(),
+                approxDurationMs = null,
+                audioSampleRate = null,
+                audioChannels = null,
+                loudnessDb = null,
+                lastModified = null,
+                signatureCipher = null,
+                cipher = null,
+                audioTrack = null
+            ),
+            streamUrl = resolvedUrl,
+            streamExpiresInSeconds = 3600,
+            streamClient = "JioSaavn",
+            streamHeaders = emptyMap(),
+            isSaavnStream = true
+        )
+    }.getOrNull()
 
     private suspend fun resolvePlaybackData(
         videoId: String,
@@ -274,8 +296,6 @@ object YTPlayerUtils {
     ): Result<PlaybackData> = runCatching {
         Timber.tag(logTag).d("Fetching player response for videoId: $videoId, playlistId: $playlistId")
         PlaybackLogManager.log(PlaybackLogLevel.INFO, "Resolving playback data", "Video: $videoId")
-        
-        val isUploadedTrack = playlistId == "MLPT" || playlistId?.contains("MLPT") == true
 
         val isLoggedIn = YouTube.cookie != null
 
@@ -300,30 +320,15 @@ object YTPlayerUtils {
             }
         }
 
-        var metadataResponse: PlayerResponse? = null
-        var mainPlayerResponse: PlayerResponse
-        coroutineScope {
-            val mainDeferred = async {
-                val sigTimestamp = if (MAIN_CLIENT.useSignatureTimestamp) getSigTimestampLazy() else null
-                YouTube.player(videoId, playlistId, MAIN_CLIENT, sigTimestamp, poToken?.playerRequestPoToken).getOrThrow()
-            }
-            val metaDeferred = if (isLoggedIn) async {
-                try {
-                    var metaPoToken: PoTokenResult? = null
-                    val metaSessionId = YouTube.visitorData
-                    if (METADATA_CLIENT.useWebPoTokens && metaSessionId != null) {
-                        try {
-                            metaPoToken = poTokenGenerator.getWebClientPoToken(videoId, metaSessionId)
-                        } catch (_: Exception) { }
-                    }
-                    val sigTimestamp = if (METADATA_CLIENT.useSignatureTimestamp) getSigTimestampLazy() else null
-                    YouTube.player(videoId, playlistId, METADATA_CLIENT, sigTimestamp, metaPoToken?.playerRequestPoToken).getOrNull()
-                } catch (_: Exception) { null }
-            } else null
-
-            mainPlayerResponse = mainDeferred.await()
-            metadataResponse = metaDeferred?.await()
-        }
+        // Fast path: do NOT block stream resolution waiting on WEB_REMIX + WebView PoToken metadata
+        val mainSigTimestamp = if (MAIN_CLIENT.useSignatureTimestamp) getSigTimestampLazy() else null
+        var mainPlayerResponse = YouTube.player(
+            videoId,
+            playlistId,
+            MAIN_CLIENT,
+            mainSigTimestamp,
+            poToken?.playerRequestPoToken
+        ).getOrThrow()
 
         var usedAgeRestrictedClient: YouTubeClient? = null
         val mainStatus = mainPlayerResponse.playabilityStatus.status
@@ -342,14 +347,14 @@ object YTPlayerUtils {
             }
         }
 
-        val audioConfig = metadataResponse?.playerConfig?.audioConfig ?: mainPlayerResponse.playerConfig?.audioConfig
-        val videoDetails = metadataResponse?.videoDetails ?: mainPlayerResponse.videoDetails
-        val playbackTracking = metadataResponse?.playbackTracking ?: mainPlayerResponse.playbackTracking
+        val audioConfig = mainPlayerResponse.playerConfig?.audioConfig
+        val videoDetails = mainPlayerResponse.videoDetails
+        val playbackTracking = mainPlayerResponse.playbackTracking
         var format: PlayerResponse.StreamingData.Format? = null
         var streamUrl: String? = null
         var streamExpiresInSeconds: Int? = null
         var streamPlayerResponse: PlayerResponse? = null
-        var retryMainPlayerResponse: PlayerResponse? = if (usedAgeRestrictedClient != null) mainPlayerResponse else null
+        val retryMainPlayerResponse: PlayerResponse? = if (usedAgeRestrictedClient != null) mainPlayerResponse else null
 
         val currentStatus = mainPlayerResponse.playabilityStatus.status
         val isAgeRestricted = currentStatus in listOf(
@@ -414,14 +419,14 @@ object YTPlayerUtils {
 
                 val currentClient = client
 
-                if (streamUrl != null && streamUrl!!.contains("n=")) {
+                if (streamUrl.contains("n=")) {
                     try {
-                        var transformed = EjsNTransformSolver.transformNParamInUrl(streamUrl!!)
+                        var transformed = EjsNTransformSolver.transformNParamInUrl(streamUrl)
                         if (transformed == streamUrl) {
-                            transformed = CipherDeobfuscator.transformNParamInUrl(streamUrl!!)
+                            transformed = CipherDeobfuscator.transformNParamInUrl(streamUrl)
                         }
                         if (transformed == streamUrl) {
-                            transformed = com.music.innertube.pages.YouTubeExtractor.deobfuscateUrlNParam(streamUrl!!)
+                            transformed = com.music.innertube.pages.YouTubeExtractor.deobfuscateUrlNParam(streamUrl)
                         }
                         if (transformed != streamUrl) {
                             streamUrl = transformed

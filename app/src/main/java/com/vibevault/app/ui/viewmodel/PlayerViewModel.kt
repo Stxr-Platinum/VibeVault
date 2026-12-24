@@ -337,18 +337,8 @@ class PlayerViewModel @Inject constructor(
             }
         }
         
-        // 1c. Observe queue and repeat mode mutations to sync upcoming tracks
-        viewModelScope.launch {
-            queueManager.queueState.drop(1).collect {
-                syncUpcomingTracks()
-            }
-        }
-        
-        viewModelScope.launch {
-            queueManager.repeatMode.drop(1).collect {
-                syncUpcomingTracks()
-            }
-        }
+        // PlaybackService is the single authority for ExoPlayer queue synchronization;
+        // avoid redundant MediaController IPC remove/add thrashing here.
 
         // 2. Progress ticker
         viewModelScope.launch {
@@ -493,7 +483,6 @@ class PlayerViewModel @Inject constructor(
                         viewModelScope.launch {
                             musicRepository.recordPlay(externalTrack)
                         }
-                        ensureUpcomingTracks()
                     }
                 }
             }
@@ -703,32 +692,48 @@ class PlayerViewModel @Inject constructor(
         Log.d("ImageSourceDebug", "[PlayerViewModel] Playing Track: '${track.title}' | Source: '${track.source}' | ImageUrl: '${track.albumImageUrl}'")
         Log.d("PlaybackDebug", "playInternal: ${track.title} (${track.id}) via MediaController")
 
-        // Pre-resolve active track + next 2 sequential tracks for gapless transitions
         val q = queueManager.queueState.value
         val activeIdx = queueManager.currentIndex.value
+        // Pre-resolve upcoming tracks only; the active track is resolved directly by ExoPlayer
         if (q.isNotEmpty() && activeIdx in q.indices) {
-            q.drop(activeIdx).take(3).forEach { upcoming ->
+            q.drop(activeIdx + 1).take(2).forEach { upcoming ->
                 streamResolver.preResolve(upcoming.id, upcoming.title, upcoming.artist, upcoming.durationMs)
             }
-        } else {
-            streamResolver.preResolve(track.id, track.title, track.artist, track.durationMs)
         }
-        
-        // Stop currently playing audio immediately to prevent overlap while resolving new stream
-        player?.pause()
 
         player?.let { controller ->
-            if (controller.playbackState == Player.STATE_IDLE || controller.playerError != null) {
+            val currentControllerId = controller.currentMediaItem?.mediaId?.split("/")?.lastOrNull()
+                ?: controller.currentMediaItem?.mediaId
+            val hasError = controller.playerError != null
+            val isIdle = controller.playbackState == Player.STATE_IDLE
+
+            // Fast path: if PlaybackService already loaded this queue item at activeIdx, seek without re-preparing all items
+            if (!hasError && !isIdle && q.isNotEmpty() && activeIdx in q.indices &&
+                controller.mediaItemCount == q.size &&
+                (controller.getMediaItemAt(activeIdx).mediaId.split("/").lastOrNull() == track.id)
+            ) {
+                if (currentControllerId != track.id) {
+                    controller.seekTo(activeIdx, 0L)
+                }
+                controller.playWhenReady = true
+                controller.play()
+                return
+            }
+
+            if (hasError || isIdle) {
                 controller.stop()
                 controller.clearMediaItems()
             }
-            if (q.isNotEmpty() && activeIdx in q.indices) {
-                val mediaItems = q.map { buildMediaItem(it) }
-                controller.setMediaItems(mediaItems, activeIdx, 0L)
-            } else {
-                controller.setMediaItem(buildMediaItem(track))
+
+            if (currentControllerId != track.id || hasError || isIdle || controller.mediaItemCount == 0) {
+                if (q.isNotEmpty() && activeIdx in q.indices) {
+                    val mediaItems = q.map { buildMediaItem(it) }
+                    controller.setMediaItems(mediaItems, activeIdx, 0L)
+                } else {
+                    controller.setMediaItem(buildMediaItem(track))
+                }
+                controller.prepare()
             }
-            controller.prepare()
             controller.playWhenReady = true
             controller.play()
         }
@@ -792,90 +797,102 @@ class PlayerViewModel @Inject constructor(
 
     // ── Public API ─────────────────────────────────────────
 
+    private var inFlightPlayTrackId: String? = null
+
     fun playTrack(trackId: String, context: List<Track> = emptyList(), isAlbumOrPlaylist: Boolean = false) {
+        // Prevent duplicate trigger (e.g., AppNavHost + PlayerScreen LaunchedEffect(trackId))
+        if (inFlightPlayTrackId == trackId && context.isEmpty()) return
+        inFlightPlayTrackId = trackId
+
         viewModelScope.launch {
-            var selectedTrack = context.find { it.id == trackId }
-            val isYouTubeId = trackId.length == 11 && !trackId.contains(" ") && !trackId.contains("?") && !trackId.contains("=")
+            try {
+                var selectedTrack = context.find { it.id == trackId }
+                val isYouTubeId = trackId.length == 11 && !trackId.contains(" ") && !trackId.contains("?") && !trackId.contains("=")
 
-            if (selectedTrack == null && !isYouTubeId) {
-                selectedTrack = try {
-                    musicRepository.searchTracks(trackId).firstOrNull()?.firstOrNull()
-                } catch (e: Exception) {
-                    null
-                }
-            }
-
-            val needsMetadataFetch = selectedTrack == null || 
-                selectedTrack.title.isBlank() || 
-                selectedTrack.title == "Playing" || 
-                selectedTrack.title == "Loading..." ||
-                selectedTrack.title.startsWith("Track ") ||
-                selectedTrack.artist.isBlank() || 
-                selectedTrack.artist == "Unknown" || 
-                selectedTrack.artist == "Unknown Artist" ||
-                selectedTrack.albumImageUrl.isBlank()
-
-            if (selectedTrack == null) {
-                val contextFirst = context.firstOrNull()
-                val candidateTitle = contextFirst?.title?.takeIf { it.isNotBlank() && !it.startsWith("Track ") && it != "Unknown" }
-                val candidateArtist = contextFirst?.artist?.takeIf { it.isNotBlank() && it != "Unknown" && it != "Unknown Artist" }
-                val candidateAlbum = contextFirst?.album?.takeIf { it.isNotBlank() && it != "Unknown Album" }
-                val candidateArt = contextFirst?.albumImageUrl?.takeIf { it.isNotBlank() } ?: ""
-
-                selectedTrack = Track(
-                    id = trackId,
-                    title = candidateTitle ?: "Loading...",
-                    artist = candidateArtist ?: "",
-                    album = candidateAlbum ?: "",
-                    albumImageUrl = candidateArt,
-                    durationMs = contextFirst?.durationMs ?: 0L
-                )
-            }
-
-            if ((isAlbumOrPlaylist || context.size > 1) && context.size > 1) {
-                val index = context.indexOfFirst { it.id == trackId }.coerceAtLeast(0)
-                queueManager.setQueue(context, index, shuffle = false)
-            } else {
-                queueManager.playRadio(selectedTrack)
-            }
-
-            // Always trigger playInternal so explicit user track selection starts playing immediately
-            playInternal(selectedTrack)
-            if (!selectedTrack.title.startsWith("Track ") && selectedTrack.title != "Loading..." && selectedTrack.title.isNotBlank() && selectedTrack.title != "Unknown") {
-                musicRepository.recordPlay(selectedTrack)
-            }
-
-            // Asynchronously resolve full metadata if incomplete
-            if (needsMetadataFetch) {
-                launch(Dispatchers.IO) {
-                    try {
-                        val onlineResult = if (isYouTubeId) {
-                            musicRepository.resolveTrackLinks(trackId).getOrNull()
-                        } else {
-                            musicRepository.searchOnline(trackId).getOrNull()?.firstOrNull { it.id == trackId }
-                                ?: musicRepository.searchOnline(trackId).getOrNull()?.firstOrNull()
-                                ?: musicRepository.searchTracks(trackId).firstOrNull()?.firstOrNull()
-                        }
-                        
-                        if (onlineResult != null && onlineResult.title.isNotBlank() && !onlineResult.title.startsWith("Track ")) {
-                            val updatedTrack = selectedTrack.copy(
-                                title = onlineResult.title,
-                                artist = onlineResult.artist.takeIf { it.isNotBlank() && it != "Unknown" } ?: selectedTrack.artist,
-                                album = if (onlineResult.isVideo) "" else (onlineResult.album.takeIf { it.isNotBlank() && it != "Unknown" } ?: selectedTrack.album),
-                                albumImageUrl = onlineResult.albumImageUrl.takeIf { it.isNotBlank() } ?: selectedTrack.albumImageUrl,
-                                durationMs = if (onlineResult.durationMs > 0) onlineResult.durationMs else selectedTrack.durationMs,
-                                albumId = onlineResult.albumId ?: selectedTrack.albumId,
-                                artistId = onlineResult.artistId ?: selectedTrack.artistId,
-                                isVideo = onlineResult.isVideo
-                            )
-                            withContext(Dispatchers.Main) {
-                                queueManager.syncExternalTrack(updatedTrack)
-                            }
-                            musicRepository.recordPlay(updatedTrack)
-                        }
+                if (selectedTrack == null && !isYouTubeId) {
+                    selectedTrack = try {
+                        musicRepository.searchTracks(trackId).firstOrNull()?.firstOrNull()
                     } catch (e: Exception) {
-                        Log.e("PlaybackDebug", "Failed async metadata resolution for $trackId", e)
+                        null
                     }
+                }
+
+                val needsMetadataFetch = selectedTrack == null ||
+                    selectedTrack.title.isBlank() ||
+                    selectedTrack.title == "Playing" ||
+                    selectedTrack.title == "Loading..." ||
+                    selectedTrack.title.startsWith("Track ") ||
+                    selectedTrack.artist.isBlank() ||
+                    selectedTrack.artist == "Unknown" ||
+                    selectedTrack.artist == "Unknown Artist" ||
+                    selectedTrack.albumImageUrl.isBlank()
+
+                if (selectedTrack == null) {
+                    val contextFirst = context.firstOrNull()
+                    val candidateTitle = contextFirst?.title?.takeIf { it.isNotBlank() && !it.startsWith("Track ") && it != "Unknown" }
+                    val candidateArtist = contextFirst?.artist?.takeIf { it.isNotBlank() && it != "Unknown" && it != "Unknown Artist" }
+                    val candidateAlbum = contextFirst?.album?.takeIf { it.isNotBlank() && it != "Unknown Album" }
+                    val candidateArt = contextFirst?.albumImageUrl?.takeIf { it.isNotBlank() } ?: ""
+
+                    selectedTrack = Track(
+                        id = trackId,
+                        title = candidateTitle ?: "Loading...",
+                        artist = candidateArtist ?: "",
+                        album = candidateAlbum ?: "",
+                        albumImageUrl = candidateArt,
+                        durationMs = contextFirst?.durationMs ?: 0L
+                    )
+                }
+
+                if ((isAlbumOrPlaylist || context.size > 1) && context.size > 1) {
+                    val index = context.indexOfFirst { it.id == trackId }.coerceAtLeast(0)
+                    queueManager.setQueue(context, index, shuffle = false)
+                } else {
+                    queueManager.playRadio(selectedTrack)
+                }
+
+                // Always trigger playInternal so explicit user track selection starts playing immediately
+                playInternal(selectedTrack)
+                if (!selectedTrack.title.startsWith("Track ") && selectedTrack.title != "Loading..." && selectedTrack.title.isNotBlank() && selectedTrack.title != "Unknown") {
+                    musicRepository.recordPlay(selectedTrack)
+                }
+
+                // Asynchronously resolve full metadata if incomplete
+                if (needsMetadataFetch) {
+                    launch(Dispatchers.IO) {
+                        try {
+                            val onlineResult = if (isYouTubeId) {
+                                musicRepository.resolveTrackLinks(trackId).getOrNull()
+                            } else {
+                                musicRepository.searchOnline(trackId).getOrNull()?.firstOrNull { it.id == trackId }
+                                    ?: musicRepository.searchOnline(trackId).getOrNull()?.firstOrNull()
+                                    ?: musicRepository.searchTracks(trackId).firstOrNull()?.firstOrNull()
+                            }
+
+                            if (onlineResult != null && onlineResult.title.isNotBlank() && !onlineResult.title.startsWith("Track ")) {
+                                val updatedTrack = selectedTrack.copy(
+                                    title = onlineResult.title,
+                                    artist = onlineResult.artist.takeIf { it.isNotBlank() && it != "Unknown" } ?: selectedTrack.artist,
+                                    album = if (onlineResult.isVideo) "" else (onlineResult.album.takeIf { it.isNotBlank() && it != "Unknown" } ?: selectedTrack.album),
+                                    albumImageUrl = onlineResult.albumImageUrl.takeIf { it.isNotBlank() } ?: selectedTrack.albumImageUrl,
+                                    durationMs = if (onlineResult.durationMs > 0) onlineResult.durationMs else selectedTrack.durationMs,
+                                    albumId = onlineResult.albumId ?: selectedTrack.albumId,
+                                    artistId = onlineResult.artistId ?: selectedTrack.artistId,
+                                    isVideo = onlineResult.isVideo
+                                )
+                                withContext(Dispatchers.Main) {
+                                    queueManager.syncExternalTrack(updatedTrack)
+                                }
+                                musicRepository.recordPlay(updatedTrack)
+                            }
+                        } catch (e: Exception) {
+                            Log.e("PlaybackDebug", "Failed async metadata resolution for $trackId", e)
+                        }
+                    }
+                }
+            } finally {
+                if (inFlightPlayTrackId == trackId) {
+                    inFlightPlayTrackId = null
                 }
             }
         }

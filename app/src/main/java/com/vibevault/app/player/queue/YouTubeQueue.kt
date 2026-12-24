@@ -101,8 +101,8 @@ class YouTubeQueue(
                     val activeTrack = preloadItem ?: rawTracks.firstOrNull()
                     val currentTrackId = activeTrack?.id ?: resolvedSongId
 
-                    // Expand candidate pool via related songs if available
-                    if (nextResult.relatedEndpoint != null) {
+                    // Expand candidate pool via related songs only if initial queue is small
+                    if (rawTracks.size < 15 && nextResult.relatedEndpoint != null) {
                         try {
                             val relatedPage = YouTube.related(nextResult.relatedEndpoint!!).getOrNull()
                             if (relatedPage != null && relatedPage.songs.isNotEmpty()) {
@@ -118,8 +118,8 @@ class YouTubeQueue(
                         }
                     }
 
-                    // Further expand pool via continuation if available to ensure large pool for true randomization
-                    if (rawTracks.size < 35 && continuation != null) {
+                    // Further expand pool via continuation only when still small
+                    if (rawTracks.size < 15 && continuation != null) {
                         try {
                             val nextBatch = YouTube.next(endpoint, continuation).getOrNull()
                             if (nextBatch != null) {
@@ -137,8 +137,8 @@ class YouTubeQueue(
                         }
                     }
 
-                    // If still under-populated, add search recommendations based on artist
-                    if (rawTracks.size < 30 && activeTrack != null && activeTrack.artist.isNotBlank()) {
+                    // Only fall back to artist search if radio yielded very few items
+                    if (rawTracks.size < 10 && activeTrack != null && activeTrack.artist.isNotBlank()) {
                         try {
                             val artistQuery = "${activeTrack.artist} song"
                             val searchResults = YouTube.search(artistQuery, YouTube.SearchFilter.FILTER_SONG).getOrNull()

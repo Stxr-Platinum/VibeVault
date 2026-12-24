@@ -626,7 +626,7 @@
     <string name="listen_together_username">Username</string>
     <string name="listen_together_connected">Connected</string>
     <string name="listen_together_reconnecting">Reconnecting…</string>
-    <string name="listen_together_disconnected">Disconnected</string>
+    <string name="listen_together_disconnected">Offline</string>
     <string name="listen_together_connecting">Connecting…</string>
     <string name="listen_together_error">Connection error</string>
     <string name="listen_together_create_room">Create room</string>
@@ -1080,4 +1080,26 @@
     <string name="sponsorblock_skipped_intro">Skipped intro segment</string>
     <string name="sponsorblock_skipped_outro">Skipped outro segment</string>
     <string name="sponsorblock_skipped_segment">Skipped SponsorBlock segment</string>
+    <string name="listen_together_host_description">As the host, everyone in this room listens in sync with your playback. You can review join requests, accept song suggestions, and manage participants.</string>
+    <string name="listen_together_guest_description">You are listening in sync with the host. You can suggest songs to play next and view other connected listeners in the room.</string>
+    <string name="waiting_for_you">Waiting for you</string>
+    <string name="decline">Decline</string>
+    <string name="accept">Accept</string>
+    <string name="show_less_action">Show less</string>
+    <string name="show_all_count">Show all %1$d</string>
+    <string name="listener">Listener</string>
+    <string name="transfer">Transfer</string>
+    <string name="block">Block</string>
+    <string name="joined_just_now">Just joined</string>
+    <string name="joined_minutes_ago">Joined %d min ago</string>
+    <string name="server">Server</string>
+    <string name="wait">Wait</string>
+    <string name="connecting">Connecting</string>
+    <string name="online">Online</string>
+    <string name="status">Status</string>
+    <string name="disconnected">Disconnected</string>
+    <string name="not_connected">Not connected</string>
+    <string name="tap_to_start">Tap to start</string>
+    <string name="connection_lost">Connection lost</string>
+    <string name="waiting_for_connection">Waiting for connection</string>
 </resources>

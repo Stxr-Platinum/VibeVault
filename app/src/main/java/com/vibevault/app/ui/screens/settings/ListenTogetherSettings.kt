@@ -259,6 +259,9 @@ fun ListenTogetherSettings(
     
     if (showJoinRoomDialog) {
         var joinUsername by rememberSaveable(showJoinRoomDialog) { mutableStateOf(username) }
+        val selectedServer = remember(serverUrl) { ListenTogetherServers.findByUrl(serverUrl) }
+        val maxRoomCodeLength = selectedServer?.roomCodeLength ?: 8
+        val minRoomCodeLength = selectedServer?.roomCodeLength ?: 6
 
         DefaultDialog(
             onDismiss = { showJoinRoomDialog = false },
@@ -272,7 +275,7 @@ fun ListenTogetherSettings(
                 Button(
                     onClick = {
                         val finalUsername = joinUsername.trim()
-                        if (finalUsername.isNotBlank() && roomCodeInput.length == 8) {
+                        if (finalUsername.isNotBlank() && roomCodeInput.length in minRoomCodeLength..maxRoomCodeLength) {
                             username = finalUsername
                             viewModel.joinRoom(roomCodeInput, finalUsername)
                             showJoinRoomDialog = false
@@ -281,7 +284,7 @@ fun ListenTogetherSettings(
                             Toast.makeText(context, R.string.error_username_empty, Toast.LENGTH_SHORT).show()
                         }
                     },
-                    enabled = joinUsername.trim().isNotBlank() && roomCodeInput.length == 8
+                    enabled = joinUsername.trim().isNotBlank() && roomCodeInput.length in minRoomCodeLength..maxRoomCodeLength
                 ) {
                     Text(stringResource(R.string.join))
                 }
@@ -302,7 +305,7 @@ fun ListenTogetherSettings(
                 )
                 OutlinedTextField(
                     value = roomCodeInput,
-                    onValueChange = { roomCodeInput = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(8) },
+                    onValueChange = { roomCodeInput = it.uppercase().filter { c -> c.isLetterOrDigit() }.take(maxRoomCodeLength) },
                     label = { Text(stringResource(R.string.listen_together_room_code)) },
                     leadingIcon = {
                         Icon(painterResource(R.drawable.login), contentDescription = null)

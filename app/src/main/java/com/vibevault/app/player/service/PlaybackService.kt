@@ -1005,24 +1005,46 @@ class PlaybackService : MediaLibraryService() {
 
                 if (currentIds != queueIds) {
                     val targetIndex = queueManager.currentIndex.value.coerceIn(0, queue.size - 1)
-                    val currentPos = if (player.currentMediaItemIndex == targetIndex) {
-                        player.currentPosition.coerceAtLeast(0L)
-                    } else {
-                        0L
-                    }
+                    val targetId = queue[targetIndex].id
+                    val currentExoIndex = player.currentMediaItemIndex
+                    val currentExoId = if (currentExoIndex in 0 until player.mediaItemCount) {
+                        player.getMediaItemAt(currentExoIndex).mediaId.split("/").lastOrNull() ?: ""
+                    } else ""
+
                     val mediaItems = queue.map { it.toMediaItem(path = "track", isGrid = false) }
 
                     if (player.mediaItemCount == 0) {
                         player.playWhenReady = false
-                        player.setMediaItems(mediaItems, targetIndex, currentPos)
+                        player.setMediaItems(mediaItems, targetIndex, 0L)
                         player.playlistMetadata = MediaMetadata.Builder().setTitle("Playback Queue").build()
                         player.prepare()
                         Log.d("PlaybackService", "Synchronized initial queue of ${mediaItems.size} items to ExoPlayer (paused)")
                     } else if (currentIds.size < queueIds.size && currentIds == queueIds.take(currentIds.size)) {
-                        val itemsToAdd = queue.drop(currentIds.size).map { it.toMediaItem(path = "track", isGrid = false) }
+                        val itemsToAdd = mediaItems.drop(currentIds.size)
                         player.addMediaItems(itemsToAdd)
                         Log.d("PlaybackService", "Appended ${itemsToAdd.size} new tracks from QueueManager to ExoPlayer")
+                    } else if (currentExoId == targetId && player.playbackState != Player.STATE_IDLE && player.playerError == null) {
+                        // Mirror vivi-music: active track is unchanged, so splice surrounding items
+                        // without calling setMediaItems/prepare() and interrupting active buffering.
+                        if (currentExoIndex + 1 < player.mediaItemCount) {
+                            player.removeMediaItems(currentExoIndex + 1, player.mediaItemCount)
+                        }
+                        if (currentExoIndex > 0) {
+                            player.removeMediaItems(0, currentExoIndex)
+                        }
+                        if (targetIndex > 0) {
+                            player.addMediaItems(0, mediaItems.subList(0, targetIndex))
+                        }
+                        if (targetIndex + 1 < mediaItems.size) {
+                            player.addMediaItems(mediaItems.subList(targetIndex + 1, mediaItems.size))
+                        }
+                        Log.d("PlaybackService", "Spliced ${mediaItems.size} queue items around active track '$targetId' without resetting player")
                     } else {
+                        val currentPos = if (player.currentMediaItemIndex == targetIndex && currentExoId == targetId) {
+                            player.currentPosition.coerceAtLeast(0L)
+                        } else {
+                            0L
+                        }
                         val shouldPlay = player.playWhenReady || player.isPlaying
                         player.setMediaItems(mediaItems, targetIndex, currentPos)
                         player.playlistMetadata = MediaMetadata.Builder().setTitle("Playback Queue").build()
@@ -1034,7 +1056,8 @@ class PlaybackService : MediaLibraryService() {
                         }
                         Log.d("PlaybackService", "Replaced ExoPlayer queue with ${mediaItems.size} items from QueueManager (index=$targetIndex, shouldPlay=$shouldPlay)")
                     }
-                    queue.drop(targetIndex).take(3).forEach { t ->
+                    // Pre-resolve only upcoming tracks (active track is already being resolved by ExoPlayer)
+                    queue.drop(targetIndex + 1).take(2).forEach { t ->
                         if (t.title.isNotBlank() && t.artist.isNotBlank()) {
                             streamResolver.preResolve(t.id, t.title, t.artist, t.durationMs)
                         }

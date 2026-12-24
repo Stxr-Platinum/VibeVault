@@ -505,7 +505,8 @@ fun AppNavHost(
         composable(Screen.ListenTogether.route) {
             com.vibevault.app.ui.screens.listentogether.ListenTogetherScreen(
                 navController = navController,
-                showTopBar = true
+                showTopBar = true,
+                bottomPadding = innerPadding.calculateBottomPadding()
             )
         }
         composable("listen_together/chat") {
