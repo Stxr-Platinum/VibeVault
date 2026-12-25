@@ -95,7 +95,8 @@ val EnableSettingsPopupKey = booleanPreferencesKey("enableSettingsPopup")
 enum class SliderStyle {
     DEFAULT,
     WAVY,
-    SLIM
+    SLIM,
+    OBSIDIAN
 }
 
 const val SYSTEM_DEFAULT = "SYSTEM_DEFAULT"
@@ -555,6 +556,24 @@ enum class LyricsAnimationStyle {
     VIVIMUSIC_1,
     LYRICS_V2,
     METRO_LYRICS,
+    OBSIDIAN,
+    KINETIC,
+    TIMELINE,
+}
+
+val ObsidianLyricsStyleKey = stringPreferencesKey("obsidian_lyrics_style")
+enum class ObsidianLyricsStyle(val value: String, val label: String) {
+    APPLE_MUSIC("APPLE_MUSIC", "Apple Music"),
+    OBSIDIAN("OBSIDIAN", "Obsidian"),
+    KINETIC("KINETIC", "Kinetic"),
+    TIMELINE("TIMELINE", "Timeline");
+
+    companion object {
+        fun fromValue(value: String): ObsidianLyricsStyle = when {
+            value.equals("DYNAMIC", ignoreCase = true) -> APPLE_MUSIC
+            else -> entries.find { it.value.equals(value, ignoreCase = true) } ?: OBSIDIAN
+        }
+    }
 }
 
 val LyricsTextSizeKey = floatPreferencesKey("lyricsTextSize")

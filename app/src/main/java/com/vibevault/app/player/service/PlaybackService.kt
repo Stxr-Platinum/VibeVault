@@ -235,6 +235,11 @@ class PlaybackService : MediaLibraryService() {
         secondaryAudioProcessor = processor
 
         val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(this) {
+            init {
+                setEnableDecoderFallback(true)
+                forceDisableMediaCodecAsynchronousQueueing()
+            }
+
             override fun buildAudioSink(
                 context: android.content.Context,
                 enableFloatOutput: Boolean,
@@ -243,6 +248,13 @@ class PlaybackService : MediaLibraryService() {
                 return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioTrackBufferSizeProvider(
+                        androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider.Builder()
+                            .setMinPcmBufferDurationUs(750_000)
+                            .setMaxPcmBufferDurationUs(1_500_000)
+                            .setPcmBufferMultiplicationFactor(4)
+                            .build()
+                    )
                     .setAudioProcessorChain(
                         androidx.media3.exoplayer.audio.DefaultAudioSink.DefaultAudioProcessorChain(
                             processor
@@ -250,12 +262,33 @@ class PlaybackService : MediaLibraryService() {
                     )
                     .build()
             }
+
+            override fun buildVideoRenderers(
+                context: android.content.Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                eventHandler: android.os.Handler,
+                eventListener: androidx.media3.exoplayer.video.VideoRendererEventListener,
+                allowedVideoJoiningTimeMs: Long,
+                out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
+            ) {
+                // Audio-only player: skip hardware video decoder initialization overhead
+            }
+        }
+
+        val trackSelector = androidx.media3.exoplayer.trackselection.DefaultTrackSelector(this).apply {
+            parameters = buildUponParameters()
+                .setTrackTypeDisabled(androidx.media3.common.C.TRACK_TYPE_VIDEO, true)
+                .build()
         }
 
         val p = ExoPlayer.Builder(this, renderersFactory)
+            .setTrackSelector(trackSelector)
             .setAudioAttributes(playerAudioAttributes, /* handleAudioFocus = */ false)
             .setLoadControl(playerLoadControl)
             .setMediaSourceFactory(playerMediaSourceFactory)
+            .setWakeMode(androidx.media3.common.C.WAKE_MODE_NETWORK)
             .setHandleAudioBecomingNoisy(true)
             .build()
 
@@ -1788,9 +1821,10 @@ class PlaybackService : MediaLibraryService() {
 
         serviceScope.launch(Dispatchers.Main) {
             val currentPos = player.currentPosition.coerceAtLeast(0L)
-            
+            val cleanId = mediaId.split("/").lastOrNull()?.trim() ?: mediaId
+
             streamResolver.invalidateCacheForTrack(mediaId)
-            com.vibevault.app.data.youtube.YTPlayerUtils.forceRefreshForVideo(mediaId)
+            com.vibevault.app.data.youtube.YTPlayerUtils.forceRefreshForVideo(cleanId)
 
             player.seekTo(currentPos)
             player.prepare()

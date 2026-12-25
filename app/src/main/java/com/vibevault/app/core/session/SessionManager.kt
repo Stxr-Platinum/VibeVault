@@ -64,9 +64,15 @@ class SessionManager @Inject constructor(
 
         // Playback Keys
         private const val KEY_LAST_PLAYED_TRACK_ID = "last_played_track_id"
+        private const val PLAYBACK_CHECKPOINT_PREFS = "vv_playback_checkpoint"
     }
 
     val prefs: SharedPreferences by lazy { createPreferences() }
+    private val playbackPrefs: SharedPreferences by lazy {
+        context.getSharedPreferences(PLAYBACK_CHECKPOINT_PREFS, Context.MODE_PRIVATE)
+    }
+    private val checkpointScope = CoroutineScope(SupervisorJob() + Dispatchers.IO.limitedParallelism(1))
+    private var queueSaveJob: kotlinx.coroutines.Job? = null
 
     private val _userDisplayName = MutableStateFlow<String?>(null)
     val userDisplayNameFlow = _userDisplayName.asStateFlow()
@@ -215,60 +221,132 @@ class SessionManager @Inject constructor(
 
     private val gson = com.google.gson.Gson()
 
-    // ── Playback State ─────────────────────────────────────────
+    // ── Playback State (fast unencrypted checkpoint + async IO) ─
+
+    @Volatile private var cachedLastPlayedTrackId: String? = null
+    @Volatile private var cachedLastPlayedTrack: com.vibevault.app.domain.model.Track? = null
+    @Volatile private var hasCachedLastPlayedTrack = false
+    @Volatile private var cachedLastPlayedPositionMs: Long? = null
+    @Volatile private var cachedLastPlayedQueue: List<com.vibevault.app.domain.model.Track>? = null
+    @Volatile private var cachedLastPlayedQueueIndex: Int? = null
 
     var lastPlayedTrackId: String?
-        get() = prefs.getString(KEY_LAST_PLAYED_TRACK_ID, null)
+        get() {
+            cachedLastPlayedTrackId?.let { return it }
+            val value = playbackPrefs.getString(KEY_LAST_PLAYED_TRACK_ID, null)
+                ?: prefs.getString(KEY_LAST_PLAYED_TRACK_ID, null)
+            cachedLastPlayedTrackId = value
+            return value
+        }
         set(value) {
-            prefs.edit().putString(KEY_LAST_PLAYED_TRACK_ID, value).apply()
+            cachedLastPlayedTrackId = value
+            checkpointScope.launch {
+                playbackPrefs.edit().apply {
+                    if (value == null) remove(KEY_LAST_PLAYED_TRACK_ID)
+                    else putString(KEY_LAST_PLAYED_TRACK_ID, value)
+                    apply()
+                }
+            }
         }
 
     var lastPlayedTrack: com.vibevault.app.domain.model.Track?
         get() {
-            val json = prefs.getString("last_played_track_full", null) ?: return null
-            return try {
+            if (hasCachedLastPlayedTrack) return cachedLastPlayedTrack
+            val json = playbackPrefs.getString("last_played_track_full", null)
+                ?: prefs.getString("last_played_track_full", null)
+            val parsed = if (json == null) null else try {
                 gson.fromJson(json, com.vibevault.app.domain.model.Track::class.java)
-            } catch (e: Exception) {
+            } catch (_: Exception) {
                 null
             }
+            cachedLastPlayedTrack = parsed
+            hasCachedLastPlayedTrack = true
+            return parsed
         }
         set(value) {
-            if (value == null) {
-                prefs.edit().remove("last_played_track_full").apply()
-            } else {
-                prefs.edit().putString("last_played_track_full", gson.toJson(value)).apply()
-                lastPlayedTrackId = value.id
+            cachedLastPlayedTrack = value
+            hasCachedLastPlayedTrack = true
+            cachedLastPlayedTrackId = value?.id
+            checkpointScope.launch {
+                playbackPrefs.edit().apply {
+                    if (value == null) {
+                        remove("last_played_track_full")
+                        remove(KEY_LAST_PLAYED_TRACK_ID)
+                    } else {
+                        putString("last_played_track_full", gson.toJson(value))
+                        putString(KEY_LAST_PLAYED_TRACK_ID, value.id)
+                    }
+                    apply()
+                }
             }
         }
 
     var lastPlayedPositionMs: Long
-        get() = prefs.getLong("last_played_position_ms", 0L)
+        get() {
+            cachedLastPlayedPositionMs?.let { return it }
+            val value = if (playbackPrefs.contains("last_played_position_ms")) {
+                playbackPrefs.getLong("last_played_position_ms", 0L)
+            } else {
+                prefs.getLong("last_played_position_ms", 0L)
+            }
+            cachedLastPlayedPositionMs = value
+            return value
+        }
         set(value) {
-            prefs.edit().putLong("last_played_position_ms", value).apply()
+            cachedLastPlayedPositionMs = value
+            checkpointScope.launch {
+                playbackPrefs.edit().putLong("last_played_position_ms", value).apply()
+            }
         }
 
     var lastPlayedQueue: List<com.vibevault.app.domain.model.Track>
         get() {
-            val json = prefs.getString("last_played_queue", null) ?: return emptyList()
-            return try {
-                val type = object : com.google.gson.reflect.TypeToken<List<com.vibevault.app.domain.model.Track>>() {}.type
-                gson.fromJson(json, type) ?: emptyList()
-            } catch (e: Exception) {
+            cachedLastPlayedQueue?.let { return it }
+            val json = playbackPrefs.getString("last_played_queue", null)
+                ?: prefs.getString("last_played_queue", null)
+            val parsed: List<com.vibevault.app.domain.model.Track> = if (json == null) {
                 emptyList()
+            } else {
+                try {
+                    val type = object : com.google.gson.reflect.TypeToken<List<com.vibevault.app.domain.model.Track>>() {}.type
+                    gson.fromJson(json, type) ?: emptyList()
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
+            cachedLastPlayedQueue = parsed
+            return parsed
         }
         set(value) {
-            if (value.isEmpty()) {
-                prefs.edit().remove("last_played_queue").apply()
-            } else {
-                prefs.edit().putString("last_played_queue", gson.toJson(value)).apply()
+            val snapshot = value.toList()
+            cachedLastPlayedQueue = snapshot
+            queueSaveJob?.cancel()
+            queueSaveJob = checkpointScope.launch {
+                kotlinx.coroutines.delay(180L)
+                playbackPrefs.edit().apply {
+                    if (snapshot.isEmpty()) remove("last_played_queue")
+                    else putString("last_played_queue", gson.toJson(snapshot))
+                    apply()
+                }
             }
         }
 
     var lastPlayedQueueIndex: Int
-        get() = prefs.getInt("last_played_queue_index", 0)
+        get() {
+            cachedLastPlayedQueueIndex?.let { return it }
+            val value = if (playbackPrefs.contains("last_played_queue_index")) {
+                playbackPrefs.getInt("last_played_queue_index", 0)
+            } else {
+                prefs.getInt("last_played_queue_index", 0)
+            }
+            cachedLastPlayedQueueIndex = value
+            return value
+        }
         set(value) {
-            prefs.edit().putInt("last_played_queue_index", value).apply()
+            cachedLastPlayedQueueIndex = value
+            checkpointScope.launch {
+                playbackPrefs.edit().putInt("last_played_queue_index", value).apply()
+            }
         }
 
     fun addRecentContext(id: String, type: String, title: String, coverUrl: String) {

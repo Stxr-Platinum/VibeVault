@@ -1,9 +1,27 @@
 package com.vibevault.app.ui.screens.player
 
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.Crossfade
+import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
+import androidx.compose.foundation.background
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.zIndex
+import com.vibevault.app.ui.obsidian.backdropSource
+import com.vibevault.app.ui.obsidian.optimizedHazeEffect
+import com.vibevault.app.ui.obsidian.pressableScale
+import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import kotlin.math.PI
+import kotlin.math.roundToInt
+import kotlin.math.sin
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
@@ -125,6 +143,7 @@ fun PlayerScreen(
     val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val lyricsList by viewModel.lyricsList.collectAsStateWithLifecycle()
     val isLoadingLyrics by viewModel.isLoadingLyrics.collectAsStateWithLifecycle()
+    val obsidianLyricsState by viewModel.obsidianLyricsState.collectAsStateWithLifecycle()
     val sleepTimerActive by viewModel.sleepTimerActive.collectAsStateWithLifecycle()
 
     // Preferences
@@ -133,6 +152,25 @@ fun PlayerScreen(
     val (sliderStyle) = rememberEnumPreference(SliderStyleKey, SliderStyle.WAVY)
     val (squigglySlider) = rememberPreference(SquigglySliderKey, defaultValue = false)
     val (playerBackground) = rememberEnumPreference(PlayerBackgroundStyleKey, PlayerBackgroundStyle.LIVE_MESH)
+    val (obsidianLyricsStyle, onObsidianLyricsStyleChange) = rememberEnumPreference(ObsidianLyricsStyleKey, ObsidianLyricsStyle.OBSIDIAN)
+    val (appleMusicLyricsBlur) = rememberPreference(AppleMusicLyricsBlurKey, defaultValue = true)
+
+    val isKineticOrTimeline = obsidianLyricsStyle == ObsidianLyricsStyle.KINETIC || obsidianLyricsStyle == ObsidianLyricsStyle.TIMELINE
+    val lyricsAnimProgress by animateFloatAsState(
+        targetValue = if (showInlineLyrics) 1f else 0f,
+        animationSpec = if (isKineticOrTimeline) {
+            spring(dampingRatio = 0.88f, stiffness = 235f)
+        } else {
+            spring(dampingRatio = 0.98f, stiffness = 600f)
+        },
+        label = "obsidian_lyrics_morph"
+    )
+    val isLyricsVisible by remember { derivedStateOf { showInlineLyrics || lyricsAnimProgress > 0.005f } }
+    val lyricsHazeState = remember { HazeState() }
+
+    if (showInlineLyrics) {
+        BackHandler { showInlineLyrics = false }
+    }
 
     val fallbackColor = com.vibevault.app.ui.theme.LocalSolidColorScheme.current.surfaceContainer.toArgb()
     val (gradientColors, onGradientColorsChange) = remember { mutableStateOf<List<Color>>(emptyList()) }
@@ -347,28 +385,35 @@ fun PlayerScreen(
                     }
                 }
         ) {
-            FullPlayerBackgroundLayer(
-                playerBackground = playerBackground,
-                track = track,
-                gradientColors = gradientColors,
-                showInlineLyrics = showInlineLyrics
-            )
+            Box(modifier = Modifier.fillMaxSize().backdropSource(lyricsHazeState)) {
+                FullPlayerBackgroundLayer(
+                    playerBackground = playerBackground,
+                    track = track,
+                    gradientColors = gradientColors,
+                    showInlineLyrics = showInlineLyrics
+                )
+            }
             Column(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(Color.Transparent)
                     .padding(innerPadding)
                     .padding(horizontal = 16.dp)
-                    .pointerInput(Unit) {
+                    .graphicsLayer {
+                        val lp = lyricsAnimProgress.coerceIn(0f, 1f)
+                        alpha = (1f - lp).coerceIn(0f, 1f)
+                        translationY = size.height * 0.12f * lp
+                    }
+                    .pointerInput(showInlineLyrics) {
                         var totalDragDistance = 0f
                         detectVerticalDragGestures(
                             onDragStart = { totalDragDistance = 0f },
                             onDragCancel = { totalDragDistance = 0f },
-                            onVerticalDrag = { change, dragAmount -> 
-                                totalDragDistance += dragAmount 
+                            onVerticalDrag = { _, dragAmount ->
+                                if (!showInlineLyrics) totalDragDistance += dragAmount
                             },
                             onDragEnd = {
-                                if (totalDragDistance > 100f) {
+                                if (!showInlineLyrics && totalDragDistance > 100f) {
                                     onBackClick()
                                 }
                             }
@@ -376,7 +421,7 @@ fun PlayerScreen(
                     }
             ) {
                 // Top Bar
-                if (!showInlineLyrics) {
+                if (true) {
                     if (useMinimalisticPlayerDesign) {
                         Column(
                             modifier = Modifier
@@ -465,103 +510,13 @@ fun PlayerScreen(
                     Color(android.graphics.Color.HSVToColor(bgHsv))
                 }
 
-                if (showInlineLyrics || playerBackground == PlayerBackgroundStyle.APPLE_MUSIC) {
-                    if (showInlineLyrics) {
-                        // Borderless Vivi-Music Inline Lyrics View
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f)
-                        ) {
-                            val inlinePos by viewModel.currentPosition.collectAsStateWithLifecycle()
-                            InlineLyricsView(
-                                track = track,
-                                positionMs = inlinePos,
-                                onSeekTo = { viewModel.seekTo(it) },
-                                lyricsEntries = lyricsList,
-                                isLoadingLyrics = isLoadingLyrics,
-                                activeLyricColor = dynamicActiveLyricColor,
-                                inactiveLyricColor = dynamicInactiveLyricColor
-                            )
-                        }
-                    } else {
-                        // Apple Music background mode without lyrics: empty spacer taking full remaining height to shift bar to bottom
-                        Spacer(modifier = Modifier.weight(1f))
-                    }
+                if (playerBackground == PlayerBackgroundStyle.APPLE_MUSIC) {
+                    // Apple Music background mode: empty spacer taking full remaining height to shift bar to bottom
+                    Spacer(modifier = Modifier.weight(1f))
 
                     Spacer(Modifier.height(8.dp))
 
-                    if (showInlineLyrics) {
-                        // Compact Mini Track Info Bar when lyrics view is open
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            AsyncImage(
-                                model = track.albumImageUrl.resize(544, 544),
-                                contentDescription = null,
-                                modifier = Modifier
-                                    .size(48.dp)
-                                    .clip(RoundedCornerShape(8.dp))
-                                    .clickable { showInlineLyrics = false },
-                                contentScale = ContentScale.Crop
-                            )
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Text(
-                                    text = track.artist,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = Color.White.copy(alpha = 0.7f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                            val shareShape = RoundedCornerShape(
-                                topStart = 50.dp, bottomStart = 50.dp,
-                                topEnd = 3.dp, bottomEnd = 3.dp
-                            )
-                            val favShape = RoundedCornerShape(
-                                topStart = 3.dp, bottomStart = 3.dp,
-                                topEnd = 50.dp, bottomEnd = 50.dp
-                            )
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                FilledIconButton(
-                                    onClick = { showInlineLyrics = false },
-                                    shape = shareShape,
-                                    colors = IconButtonDefaults.filledIconButtonColors(
-                                        containerColor = Color.White,
-                                        contentColor = Color.Black
-                                    ),
-                                    modifier = Modifier.size(width = 46.dp, height = 40.dp)
-                                ) {
-                                    Icon(Icons.Default.CropFree, "Collapse Lyrics", modifier = Modifier.size(20.dp))
-                                }
-                                FilledIconButton(
-                                    onClick = { showPlaylistMenu = true },
-                                    shape = favShape,
-                                    colors = IconButtonDefaults.filledIconButtonColors(
-                                        containerColor = Color.White,
-                                        contentColor = Color.Black
-                                    ),
-                                    modifier = Modifier.size(width = 46.dp, height = 40.dp)
-                                ) {
-                                    Icon(Icons.Default.MoreHoriz, "More Options", modifier = Modifier.size(20.dp))
-                                }
-                            }
-                        }
-                    } else {
+                    run {
                         // Apple Music Background Style track title, artist and circular more button
                         Row(
                             modifier = Modifier
@@ -1504,6 +1459,160 @@ fun PlayerScreen(
 
                 Spacer(Modifier.height(16.dp))
             }
+
+            // Fullscreen Obsidian-Music Lyrics Morph Overlay (Obsidian / Kinetic / Timeline)
+            if (isLyricsVisible) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .zIndex(14f)
+                        .clickable(
+                            interactionSource = remember { MutableInteractionSource() },
+                            indication = null,
+                            onClick = {}
+                        )
+                ) {
+                    // Kinetic Hero Artwork Morph (blooms artwork into Kinetic center disc during spring open)
+                    if (obsidianLyricsStyle == ObsidianLyricsStyle.KINETIC && lyricsAnimProgress < 0.96f) {
+                        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                            val statusTopDp = WindowInsets.statusBars.union(WindowInsets.displayCutout)
+                                .only(WindowInsetsSides.Top).asPaddingValues().calculateTopPadding()
+                            val navBottomDp = WindowInsets.navigationBars
+                                .only(WindowInsetsSides.Bottom).asPaddingValues().calculateBottomPadding()
+                            val discGeo = com.vibevault.app.ui.screens.lyrics.resolveKineticDiscGeometry(
+                                screenWidthDp = maxWidth,
+                                screenHeightDp = maxHeight,
+                                statusTopDp = statusTopDp,
+                                navBottomDp = navBottomDp
+                            )
+                            val p = lyricsAnimProgress.coerceIn(0f, 1f)
+                            val eased = FastOutSlowInEasing.transform(p)
+                            val spinP = ((p - 0.42f) / 0.58f).coerceIn(0f, 1f)
+                            val fadeOut = ((p - 0.72f) / 0.24f).coerceIn(0f, 1f)
+                            val morphSize = androidx.compose.ui.unit.lerp(maxWidth - 48.dp, discGeo.diameterDp, eased)
+                            val morphOffsetY = androidx.compose.ui.unit.lerp(
+                                statusTopDp + 84.dp,
+                                discGeo.topYDp,
+                                eased
+                            )
+                            val heroZoom = 1f + (0.04f * eased) + (0.06f * sin(spinP * PI.toFloat()))
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopCenter)
+                                    .padding(top = morphOffsetY.coerceAtLeast(0.dp))
+                                    .size(morphSize)
+                                    .graphicsLayer {
+                                        alpha = ((p / 0.22f).coerceIn(0f, 1f)) * (1f - fadeOut)
+                                        rotationZ = spinP * 10f
+                                        scaleX = heroZoom
+                                        scaleY = heroZoom
+                                        compositingStrategy = CompositingStrategy.Offscreen
+                                    }
+                                    .clip(RoundedCornerShape(morphSize * (0.10f + 0.40f * eased)))
+                            ) {
+                                AsyncImage(
+                                    model = track.albumImageUrl.resize(1200, 1200),
+                                    contentDescription = null,
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                        }
+                    }
+
+                    // Full-bleed Obsidian Lyrics Host (matches Obsidian PlayerScreen L3594 transform)
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer {
+                                val lp = lyricsAnimProgress.coerceIn(0f, 1f)
+                                alpha = lp
+                                translationY = size.height * 0.12f * (1f - lp)
+                            }
+                    ) {
+                        com.vibevault.app.ui.screens.lyrics.ObsidianLyricsHost(
+                            style = obsidianLyricsStyle,
+                            trackId = track.id,
+                            lyrics = obsidianLyricsState.lines,
+                            currentPositionFlow = viewModel.currentPosition,
+                            isPlaying = isPlaying,
+                            onSeek = { viewModel.seekTo(it) },
+                            artworkUri = track.albumImageUrl,
+                            lyricsBlur = appleMusicLyricsBlur,
+                            syncedLyrics = true,
+                            currentSource = obsidianLyricsState.currentSource,
+                            displaySource = obsidianLyricsState.displaySource,
+                            isLoading = obsidianLyricsState.isLoading,
+                            lyricsProviderStates = obsidianLyricsState.providerStates,
+                            onSelectLyricsProvider = { viewModel.selectLyricsProvider(it) },
+                            onRefreshLyricsProviders = { viewModel.refreshLyricsProviders() },
+                            showProviderPill = true,
+                            revealOpen = showInlineLyrics,
+                            hazeState = lyricsHazeState,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+
+                    // Obsidian Floating Top Header (Close X button + Style Pill)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .align(Alignment.TopCenter)
+                            .statusBarsPadding()
+                            .padding(horizontal = 24.dp)
+                            .height(72.dp)
+                            .graphicsLayer { alpha = lyricsAnimProgress.coerceIn(0f, 1f) }
+                            .zIndex(20f),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(42.dp)
+                                .pressableScale(enabled = showInlineLyrics)
+                                .clip(CircleShape)
+                                .optimizedHazeEffect(
+                                    state = lyricsHazeState,
+                                    style = HazeStyle(
+                                        backgroundColor = Color.Transparent,
+                                        tints = listOf(HazeTint(Color.White.copy(alpha = 0.08f))),
+                                        blurRadius = 24.dp,
+                                        noiseFactor = 0f,
+                                        fallbackTint = HazeTint(Color.Transparent)
+                                    )
+                                ) {
+                                    inputScale = HazeInputScale.Fixed(0.5f)
+                                    canDrawArea = { true }
+                                }
+                                .background(Color.White.copy(alpha = 0.08f), CircleShape)
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                    enabled = showInlineLyrics,
+                                    onClick = { showInlineLyrics = false }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Close,
+                                contentDescription = "Close Lyrics",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+
+                        Box(
+                            modifier = Modifier.weight(1f),
+                            contentAlignment = Alignment.CenterEnd
+                        ) {
+                            com.vibevault.app.ui.screens.lyrics.ObsidianLyricsStyleSwitcher(
+                                selectedStyle = obsidianLyricsStyle,
+                                onSelectStyle = { onObsidianLyricsStyleChange(it) }
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1636,6 +1745,7 @@ private fun PlayerProgressSection(
     audioFormatInfo: String,
     onSeekTo: (Long) -> Unit,
     onShowSongDetails: () -> Unit,
+    onScrubbingPositionMs: ((Long?) -> Unit)? = null,
 ) {
     val position by positionFlow.collectAsStateWithLifecycle()
     var isDragging by remember { mutableStateOf(false) }
@@ -1775,6 +1885,31 @@ private fun PlayerProgressSection(
                         )
                     )
                 }
+            }
+            SliderStyle.OBSIDIAN -> {
+                com.vibevault.app.ui.components.ObsidianSlider(
+                    value = (displayPosition / safeDuration).coerceIn(0f, 1f),
+                    onValueChange = { progress ->
+                        val targetMs = (progress * safeDuration).toLong()
+                        isDragging = false
+                        dragPosition = targetMs.toFloat()
+                        onScrubbingPositionMs?.invoke(null)
+                        if (!isListenTogetherGuest) {
+                            onSeekTo(targetMs)
+                        }
+                    },
+                    activeColor = Color.White,
+                    inactiveColor = Color.White.copy(alpha = 0.15f),
+                    thumbColor = Color.White,
+                    enabled = !isListenTogetherGuest,
+                    onScrubbingChange = { scrubbing, progress ->
+                        isDragging = scrubbing
+                        val targetMs = (progress * safeDuration).toLong()
+                        dragPosition = targetMs.toFloat()
+                        onScrubbingPositionMs?.invoke(if (scrubbing) targetMs else null)
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
         }
     }

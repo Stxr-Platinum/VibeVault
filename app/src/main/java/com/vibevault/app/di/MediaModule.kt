@@ -8,7 +8,17 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.LoadControl
-import androidx.media3.session.MediaSession
+import androidx.media3.exoplayer.audio.DefaultAudioTrackBufferSizeProvider
+import androidx.media3.exoplayer.source.MediaSource
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy
+import com.vibevault.app.data.youtube.StreamHealthProber
+import com.vibevault.app.data.youtube.YTPlayerUtils
+import com.vibevault.app.network.StreamNetwork
+import com.vibevault.app.player.media.ChunkedDataSource
+import com.vibevault.app.player.media.httpResponseCodeOf
+import com.vibevault.app.player.media.shouldSkipPassthroughFallback
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -19,10 +29,10 @@ import javax.inject.Singleton
 /**
  * MediaModule — ExoPlayer, AudioAttributes, LoadControl, and MediaSession.
  *
- * ExoPlayer is configured for streaming with:
- *   - Optimized buffer sizes (2s min, 30s max) for low-latency start.
- *   - USAGE_MEDIA + CONTENT_TYPE_MUSIC audio attributes.
- *   - Audio focus handling delegated to ExoPlayer's built-in manager.
+ * ExoPlayer is configured for low-latency streaming (modeled after Obsidian-Music):
+ *   - 1s initial playback buffer, 15s min, 50s max, 8MB target bytes.
+ *   - Bounded-range ChunkedDataSource + pooled StreamNetwork/StreamDns to bypass CDN pacing.
+ *   - Audio-only renderers + 750ms-1500ms AudioTrack buffer to prevent DSP underruns.
  */
 @Module
 @InstallIn(SingletonComponent::class)
@@ -40,12 +50,13 @@ object MediaModule {
     @Singleton
     fun provideLoadControl(): LoadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            30_000, // minBufferMs
-            120_000, // maxBufferMs (matches vivi-music: avoids 10-min greedy over-buffering)
-            1_500,   // bufferForPlaybackMs (fast start without immediate underrun stutter)
-            2_500    // bufferForPlaybackAfterRebufferMs
+            15_000, // minBufferMs
+            50_000, // maxBufferMs
+            1_000,  // bufferForPlaybackMs (fast start)
+            2_000   // bufferForPlaybackAfterRebufferMs
         )
-        .setBackBuffer(30_000, false)
+        .setTargetBufferBytes(8 * 1024 * 1024)
+        .setBackBuffer(10_000, true)
         .setPrioritizeTimeOverSizeThresholds(true)
         .build()
 
@@ -69,43 +80,23 @@ object MediaModule {
         @ApplicationContext context: Context,
         cache: androidx.media3.datasource.cache.Cache,
         streamResolver: com.vibevault.app.player.media.StreamResolver
-    ): androidx.media3.exoplayer.source.MediaSource.Factory {
-        val okHttpClient = okhttp3.OkHttpClient.Builder()
-            .connectionPool(okhttp3.ConnectionPool(10, 5, java.util.concurrent.TimeUnit.MINUTES))
-            .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-            .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-            .followRedirects(true)
-            .followSslRedirects(true)
-            .dns(object : okhttp3.Dns {
-                override fun lookup(hostname: String): List<java.net.InetAddress> {
-                    val addresses = okhttp3.Dns.SYSTEM.lookup(hostname)
-                    return when (com.music.innertube.YouTube.ipVersion) {
-                        com.music.innertube.models.IpVersion.IPV4 ->
-                            addresses.filterIsInstance<java.net.Inet4Address>().ifEmpty { addresses }
-                        com.music.innertube.models.IpVersion.IPV6 ->
-                            addresses.filterIsInstance<java.net.Inet6Address>().ifEmpty { addresses }
-                        com.music.innertube.models.IpVersion.AUTO -> {
-                            val ipv4 = addresses.filterIsInstance<java.net.Inet4Address>()
-                            val ipv6 = addresses.filterIsInstance<java.net.Inet6Address>()
-                            ipv4 + ipv6
-                        }
-                    }
-                }
-            })
-            .proxy(com.music.innertube.YouTube.proxy)
-            .proxyAuthenticator { _, response ->
-                com.music.innertube.YouTube.proxyAuth?.let { auth ->
-                    response.request.newBuilder()
-                        .header("Proxy-Authorization", auth)
-                        .build()
-                } ?: response.request
-            }
-            .build()
+    ): MediaSource.Factory {
+        val okHttpDataSourceFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(
+            StreamNetwork.sharedClient
+        )
 
-        val okHttpDataSourceFactory = androidx.media3.datasource.okhttp.OkHttpDataSource.Factory(okHttpClient)
+        val chunkedDataSourceFactory = ChunkedDataSource.Factory(
+            upstream = okHttpDataSourceFactory,
+            chunkBytesProvider = { 512L * 1024L },
+            maxRangeBytesProvider = { url -> StreamHealthProber.maxRangeBytesForStreamUrl(url) },
+            onStreamRefused = { url, statusCode ->
+                YTPlayerUtils.onStreamHttpRefused(url, statusCode)
+                streamResolver.onStreamRefused(url)
+            }
+        )
 
         val resolvingFactory = androidx.media3.datasource.ResolvingDataSource.Factory(
-            okHttpDataSourceFactory,
+            chunkedDataSourceFactory,
             streamResolver
         )
 
@@ -125,7 +116,16 @@ object MediaModule {
         return androidx.media3.exoplayer.source.DefaultMediaSourceFactory(
             cacheDataSourceFactory,
             extractorsFactory
-        )
+        ).setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
+            override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
+                if (shouldSkipPassthroughFallback(httpResponseCodeOf(loadErrorInfo.exception)) ||
+                    loadErrorInfo.errorCount > 1
+                ) {
+                    return C.TIME_UNSET
+                }
+                return super.getRetryDelayMsFor(loadErrorInfo)
+            }
+        })
     }
 
     @OptIn(UnstableApi::class)
@@ -135,9 +135,14 @@ object MediaModule {
         @ApplicationContext context: Context,
         audioAttributes: AudioAttributes,
         loadControl: LoadControl,
-        mediaSourceFactory: androidx.media3.exoplayer.source.MediaSource.Factory
+        mediaSourceFactory: MediaSource.Factory
     ): ExoPlayer {
         val renderersFactory = object : androidx.media3.exoplayer.DefaultRenderersFactory(context) {
+            init {
+                setEnableDecoderFallback(true)
+                forceDisableMediaCodecAsynchronousQueueing()
+            }
+
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
@@ -146,6 +151,13 @@ object MediaModule {
                 return androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioTrackBufferSizeProvider(
+                        DefaultAudioTrackBufferSizeProvider.Builder()
+                            .setMinPcmBufferDurationUs(750_000)
+                            .setMaxPcmBufferDurationUs(1_500_000)
+                            .setPcmBufferMultiplicationFactor(4)
+                            .build()
+                    )
                     .setAudioProcessorChain(
                         androidx.media3.exoplayer.audio.DefaultAudioSink.DefaultAudioProcessorChain(
                             com.vibevault.app.player.audio.AudioEffectManager.createAudioProcessor()
@@ -153,12 +165,33 @@ object MediaModule {
                     )
                     .build()
             }
+
+            override fun buildVideoRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: androidx.media3.exoplayer.mediacodec.MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                eventHandler: android.os.Handler,
+                eventListener: androidx.media3.exoplayer.video.VideoRendererEventListener,
+                allowedVideoJoiningTimeMs: Long,
+                out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
+            ) {
+                // Audio-only player: skip hardware video decoder initialization overhead
+            }
+        }
+
+        val trackSelector = DefaultTrackSelector(context).apply {
+            parameters = buildUponParameters()
+                .setTrackTypeDisabled(C.TRACK_TYPE_VIDEO, true)
+                .build()
         }
 
         return ExoPlayer.Builder(context, renderersFactory)
+            .setTrackSelector(trackSelector)
             .setAudioAttributes(audioAttributes, /* handleAudioFocus = */ false)
             .setLoadControl(loadControl)
             .setMediaSourceFactory(mediaSourceFactory)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .setHandleAudioBecomingNoisy(true)   // Pause on headphone disconnect
             .build()
     }

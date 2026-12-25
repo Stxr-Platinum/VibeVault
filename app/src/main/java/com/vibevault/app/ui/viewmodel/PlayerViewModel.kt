@@ -38,8 +38,24 @@ import com.vibevault.app.extensions.toMediaItem
  * using QueueManager as the single source of truth for playlist state.
  */
 import com.vibevault.app.data.lyrics.LyricsHelper
-import com.vibevault.app.data.lyrics.LyricsWithProvider
+import com.vibevault.app.data.lyrics.LyricsProviderSnapshot
+import com.vibevault.app.data.lyrics.LyricsProviderState
+import com.vibevault.app.data.lyrics.ObsidianLyricLine
+import com.vibevault.app.data.lyrics.ObsidianLyricsSource
 import com.vibevault.app.data.lyrics.LyricsUtils
+import com.vibevault.app.data.lyrics.toObsidianLyricLines
+
+data class ObsidianLyricsUiState(
+    val trackId: String? = null,
+    val lines: List<ObsidianLyricLine> = emptyList(),
+    val syncedLyrics: Boolean = false,
+    val isWordSynced: Boolean = false,
+    val isLoading: Boolean = false,
+    val currentSource: ObsidianLyricsSource? = null,
+    val displaySource: ObsidianLyricsSource? = null,
+    val providerStates: Map<ObsidianLyricsSource, LyricsProviderState> = emptyMap(),
+    val hasFetched: Boolean = false,
+)
 
 @HiltViewModel
 class PlayerViewModel @Inject constructor(
@@ -84,6 +100,12 @@ class PlayerViewModel @Inject constructor(
 
     private val _isLoadingLyrics = MutableStateFlow(false)
     val isLoadingLyrics: StateFlow<Boolean> = _isLoadingLyrics.asStateFlow()
+
+    private val _obsidianLyricsState = MutableStateFlow(ObsidianLyricsUiState())
+    val obsidianLyricsState: StateFlow<ObsidianLyricsUiState> = _obsidianLyricsState.asStateFlow()
+
+    private val _playbackSpeed = MutableStateFlow(1.0f)
+    val playbackSpeed: StateFlow<Float> = _playbackSpeed.asStateFlow()
 
     private val _audioFormatInfo = MutableStateFlow<String>("160 kbps (OPUS)")
     val audioFormatInfo: StateFlow<String> = _audioFormatInfo.asStateFlow()
@@ -271,6 +293,7 @@ class PlayerViewModel @Inject constructor(
                     lastFetchedLyricsTrackId = null
                     cancelFetchLyrics()
                     _lyricsList.value = emptyList()
+                    _obsidianLyricsState.value = ObsidianLyricsUiState()
                 }
             }
         }
@@ -340,14 +363,19 @@ class PlayerViewModel @Inject constructor(
         // PlaybackService is the single authority for ExoPlayer queue synchronization;
         // avoid redundant MediaController IPC remove/add thrashing here.
 
-        // 2. Progress ticker
+        // 2. Progress ticker (throttle disk checkpointing to 10s intervals like Obsidian-Music)
         viewModelScope.launch {
+            var lastCheckpointElapsedMs = 0L
             while (isActive) {
                 player?.let { p ->
                     if (p.isPlaying || p.playWhenReady) {
                         val pos = p.currentPosition.coerceAtLeast(0)
                         _currentPosition.value = pos
-                        sessionManager.lastPlayedPositionMs = pos
+                        val nowElapsed = android.os.SystemClock.elapsedRealtime()
+                        if (nowElapsed - lastCheckpointElapsedMs >= 10_000L) {
+                            sessionManager.lastPlayedPositionMs = pos
+                            lastCheckpointElapsedMs = nowElapsed
+                        }
                         val dur = p.duration.coerceAtLeast(0)
                         if (dur > 0) {
                             _duration.value = dur
@@ -384,6 +412,9 @@ class PlayerViewModel @Inject constructor(
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 _isPlaying.value = isPlaying
                 if (!isPlaying) {
+                    player?.currentPosition?.coerceAtLeast(0L)?.let { pos ->
+                        sessionManager.lastPlayedPositionMs = pos
+                    }
                     val state = player?.playbackState
                     if (state == Player.STATE_IDLE || state == Player.STATE_ENDED) {
                         com.vibevault.app.data.stats.ListeningRecorder.onStopped()
@@ -634,7 +665,9 @@ class PlayerViewModel @Inject constructor(
             }
 
             override fun setPlaybackSpeed(speed: Float) {
-                player?.playbackParameters = androidx.media3.common.PlaybackParameters(speed)
+                val safe = speed.coerceIn(0.25f, 3.0f)
+                _playbackSpeed.value = safe
+                player?.playbackParameters = androidx.media3.common.PlaybackParameters(safe)
             }
 
             override fun getPlaybackSpeed(): Float {
@@ -694,7 +727,8 @@ class PlayerViewModel @Inject constructor(
 
         val q = queueManager.queueState.value
         val activeIdx = queueManager.currentIndex.value
-        // Pre-resolve upcoming tracks only; the active track is resolved directly by ExoPlayer
+        // Pre-resolve active track immediately in parallel with MediaController IPC, plus upcoming 2 tracks
+        streamResolver.preResolve(track.id, track.title, track.artist, track.durationMs)
         if (q.isNotEmpty() && activeIdx in q.indices) {
             q.drop(activeIdx + 1).take(2).forEach { upcoming ->
                 streamResolver.preResolve(upcoming.id, upcoming.title, upcoming.artist, upcoming.durationMs)
@@ -850,6 +884,14 @@ class PlayerViewModel @Inject constructor(
                 } else {
                     queueManager.playRadio(selectedTrack)
                 }
+
+                // Kick off stream pre-resolution immediately so YouTube/Saavn fetch overlaps with MediaController IPC
+                streamResolver.preResolve(
+                    selectedTrack.id,
+                    selectedTrack.title,
+                    selectedTrack.artist,
+                    selectedTrack.durationMs
+                )
 
                 // Always trigger playInternal so explicit user track selection starts playing immediately
                 playInternal(selectedTrack)
@@ -1088,41 +1130,107 @@ class PlayerViewModel @Inject constructor(
     }
 
     private var fetchLyricsJob: Job? = null
+    private var selectProviderJob: Job? = null
     private var lastFetchedLyricsTrackId: String? = null
 
     private fun cancelFetchLyrics() {
         fetchLyricsJob?.cancel()
         fetchLyricsJob = null
+        selectProviderJob?.cancel()
+        selectProviderJob = null
     }
 
-    private fun fetchLyrics(track: Track) {
-        if (track.id == lastFetchedLyricsTrackId && _lyricsList.value.isNotEmpty()) {
-            return // Skip redundant fetching for the same track
+    private fun applyLyricsSnapshot(track: Track, snapshot: LyricsProviderSnapshot) {
+        if (lastFetchedLyricsTrackId != track.id) return
+        val durationMs = _duration.value.takeIf { it > 0L } ?: track.durationMs
+        val obsidianLines = snapshot.entries.toObsidianLyricLines(durationMs)
+        _lyricsList.value = snapshot.entries
+        _isLoadingLyrics.value = snapshot.isLoading
+        _obsidianLyricsState.value = ObsidianLyricsUiState(
+            trackId = track.id,
+            lines = obsidianLines,
+            syncedLyrics = snapshot.syncedLyrics,
+            isWordSynced = snapshot.isWordSynced,
+            isLoading = snapshot.isLoading,
+            currentSource = snapshot.currentSource,
+            displaySource = snapshot.displaySource,
+            providerStates = snapshot.states,
+            hasFetched = !snapshot.isLoading || snapshot.entries.isNotEmpty()
+        )
+    }
+
+    private fun fetchLyrics(track: Track, forceRefresh: Boolean = false) {
+        if (!forceRefresh && track.id == lastFetchedLyricsTrackId && _lyricsList.value.isNotEmpty()) {
+            return
         }
 
         cancelFetchLyrics()
+        lastFetchedLyricsTrackId = track.id
+        _isLoadingLyrics.value = true
+        _lyricsList.value = emptyList()
+        _obsidianLyricsState.value = ObsidianLyricsUiState(
+            trackId = track.id,
+            isLoading = true,
+            providerStates = lyricsHelper.getCurrentSnapshot(track.id).states,
+            hasFetched = false
+        )
+
         fetchLyricsJob = viewModelScope.launch(Dispatchers.IO) {
-            _isLoadingLyrics.value = true
-            _lyricsList.value = emptyList()
-            lastFetchedLyricsTrackId = track.id
             try {
-                val durationSec = (track.durationMs / 1000).toInt()
-                val result = lyricsHelper.getLyrics(track.id, track.title, track.artist, durationSec, track.album)
-                val parsed = LyricsUtils.parseLyrics(result.lyrics)
-                if (lastFetchedLyricsTrackId == track.id) {
-                    _lyricsList.value = parsed
-                }
+                val durationSec = ((track.durationMs.takeIf { it > 0L } ?: _duration.value) / 1000L).toInt()
+                lyricsHelper.fetchTrackLyricsProgressive(
+                    trackId = track.id,
+                    title = track.title,
+                    artist = track.artist,
+                    duration = durationSec,
+                    album = track.album,
+                    forceRefresh = forceRefresh,
+                    onSnapshot = { snapshot ->
+                        applyLyricsSnapshot(track, snapshot)
+                    }
+                )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
             } catch (e: Exception) {
                 Log.e("PlayerViewModel", "Failed to fetch lyrics for track: ${track.title}", e)
                 if (lastFetchedLyricsTrackId == track.id) {
                     _lyricsList.value = emptyList()
+                    _obsidianLyricsState.value = _obsidianLyricsState.value.copy(
+                        isLoading = false,
+                        hasFetched = true
+                    )
                 }
             } finally {
                 if (lastFetchedLyricsTrackId == track.id) {
-                    _isLoadingLyrics.value = false
+                    val snap = lyricsHelper.getCurrentSnapshot(track.id)
+                    applyLyricsSnapshot(track, snap.copy(isLoading = false))
                 }
             }
         }
+    }
+
+    fun selectLyricsProvider(source: ObsidianLyricsSource) {
+        val track = currentTrack.value ?: return
+        selectProviderJob?.cancel()
+        selectProviderJob = viewModelScope.launch(Dispatchers.IO) {
+            val durationSec = ((track.durationMs.takeIf { it > 0L } ?: _duration.value) / 1000L).toInt()
+            lyricsHelper.selectProvider(
+                trackId = track.id,
+                title = track.title,
+                artist = track.artist,
+                duration = durationSec,
+                album = track.album,
+                source = source,
+                onSnapshot = { snapshot ->
+                    applyLyricsSnapshot(track, snapshot)
+                }
+            )
+        }
+    }
+
+    fun refreshLyricsProviders() {
+        val track = currentTrack.value ?: return
+        fetchLyrics(track, forceRefresh = true)
     }
 
     fun updateAudioFormat(tracks: androidx.media3.common.Tracks? = player?.currentTracks) {

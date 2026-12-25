@@ -25,6 +25,7 @@ import com.vibevault.app.constants.AudioQuality
 import com.vibevault.app.constants.EnableSaavnStreamingKey
 import com.vibevault.app.constants.SaavnAudioQuality
 import com.vibevault.app.constants.SaavnAudioQualityKey
+import com.vibevault.app.network.StreamNetwork
 import com.vibevault.app.utils.BotDetectionMitigator
 import com.vibevault.app.utils.PlaybackLogLevel
 import com.vibevault.app.utils.PlaybackLogManager
@@ -36,58 +37,71 @@ import com.vibevault.app.utils.potoken.PoTokenResult
 import com.vibevault.app.utils.sabr.EjsNTransformSolver
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
-import okhttp3.Dns
-import okhttp3.OkHttpClient
+import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import timber.log.Timber
-import java.io.IOException
-import java.net.Inet4Address
-import java.net.Inet6Address
-import java.net.InetAddress
-import java.net.Proxy
-import java.net.ProxySelector
-import java.net.SocketAddress
-import java.net.URI
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 object YTPlayerUtils {
     private const val logTag = "YTPlayerUtils"
     private const val TAG = "YTPlayerUtils"
-
-    private val httpClient: OkHttpClient = OkHttpClient.Builder()
-        .dns(object : Dns {
-            override fun lookup(hostname: String): List<InetAddress> {
-                val addresses = Dns.SYSTEM.lookup(hostname)
-                return when (YouTube.ipVersion) {
-                    IpVersion.IPV4 -> addresses.filter { it is Inet4Address }.ifEmpty { addresses }
-                    IpVersion.IPV6 -> addresses.filter { it is Inet6Address }.ifEmpty { addresses }
-                    IpVersion.AUTO -> {
-                        val ipv4 = addresses.filterIsInstance<Inet4Address>()
-                        val ipv6 = addresses.filterIsInstance<Inet6Address>()
-                        ipv4 + ipv6
-                    }
-                }
-            }
-        })
-        .proxySelector(object : ProxySelector() {
-            override fun select(uri: URI?): List<Proxy> = listOfNotNull(YouTube.proxy ?: Proxy.NO_PROXY)
-            override fun connectFailed(uri: URI?, sa: SocketAddress?, ioe: IOException?) {
-                Timber.tag(TAG).e(ioe, "Proxy connection failed for URI: $uri")
-            }
-        })
-        .proxyAuthenticator { _, response ->
-            YouTube.proxyAuth?.let { auth ->
-                response.request.newBuilder()
-                    .header("Proxy-Authorization", auth)
-                    .build()
-            } ?: response.request
-        }
-        .connectTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-        .readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
-        .build()
+    private const val CLIENT_FAILURE_COOLDOWN_MS = 3L * 60_000L
+    private const val TRACK_CLIENT_EXCLUDE_MS = 10L * 60_000L
+    private const val SAAVN_RACE_BUDGET_MS = 1_600L
+    private const val SAAVN_GRACE_AFTER_YT_MS = 350L
 
     private val poTokenGenerator = PoTokenGenerator()
 
     private val MAIN_CLIENT: YouTubeClient = ANDROID_VR_1_43_32
     private val fallbackStrategy = ContentAwareFallbackStrategy()
+
+    @Volatile
+    private var preferredClientKey: String? = null
+    private val clientCooldownUntilMs = ConcurrentHashMap<String, Long>()
+    private val excludedTrackClients = ConcurrentHashMap<String, ConcurrentHashMap<String, Long>>()
+    private val lastClientUsedForTrack = ConcurrentHashMap<String, String>()
+    private val failedStreamUrls = ConcurrentHashMap<String, MutableSet<String>>()
+
+    private fun clientKey(client: YouTubeClient): String = "${client.clientName}:${client.clientVersion}"
+
+    private fun isUsableHintTitle(title: String?): Boolean =
+        !title.isNullOrBlank() &&
+            !title.startsWith("Track ", ignoreCase = true) &&
+            !title.equals("Unknown", ignoreCase = true) &&
+            title != "Loading..."
+
+    fun onStreamHttpRefused(url: String, statusCode: Int) {
+        if (statusCode != 401 && statusCode != 403 && statusCode != 404 && statusCode != 410) return
+        val cParam = runCatching { url.toHttpUrlOrNull()?.queryParameter("c")?.uppercase(Locale.ROOT) }.getOrNull()
+        lastClientUsedForTrack.entries.forEach { (vid, clientName) ->
+            if (cParam == null || clientName.startsWith(cParam, ignoreCase = true)) {
+                failedStreamUrls.getOrPut(vid) { ConcurrentHashMap.newKeySet() }.add(url)
+                excludeClientForTrack(vid, clientName)
+            }
+        }
+    }
+
+    private fun excludeClientForTrack(videoId: String, clientIdOrName: String) {
+        if (excludedTrackClients.size >= 128 && !excludedTrackClients.containsKey(videoId)) {
+            excludedTrackClients.clear()
+        }
+        val map = excludedTrackClients.getOrPut(videoId) { ConcurrentHashMap() }
+        val expiry = System.currentTimeMillis() + TRACK_CLIENT_EXCLUDE_MS
+        map[clientIdOrName.uppercase(Locale.ROOT)] = expiry
+        val pref = preferredClientKey
+        if (pref != null && pref.startsWith(clientIdOrName, ignoreCase = true)) {
+            preferredClientKey = null
+        }
+    }
+
+    private fun isClientExcludedForTrack(videoId: String, client: YouTubeClient, nowMs: Long): Boolean {
+        val map = excludedTrackClients[videoId] ?: return false
+        map.entries.removeIf { it.value <= nowMs }
+        val keyUpper = clientKey(client).uppercase(Locale.ROOT)
+        val nameUpper = client.clientName.uppercase(Locale.ROOT)
+        return (map[keyUpper] ?: 0L) > nowMs || (map[nameUpper] ?: 0L) > nowMs
+    }
 
     data class PlaybackData(
         val audioConfig: PlayerResponse.PlayerConfig.AudioConfig?,
@@ -116,17 +130,57 @@ object YTPlayerUtils {
         if (context != null) {
             val saavnEnabled = context.dataStore.getAsync(EnableSaavnStreamingKey, true)
             if (saavnEnabled) {
-                Timber.tag(logTag).d("JioSaavn streaming enabled — trying Saavn for videoId=$videoId")
-                val saavnResult = resolveSaavnFast(
-                    videoId = videoId,
-                    playlistId = playlistId,
-                    context = context,
-                    hintTitle = hintTitle,
-                    hintArtist = hintArtist,
-                    hintDurationSec = hintDurationSec,
-                )
-                if (saavnResult != null) {
-                    return Result.success(saavnResult)
+                // 1. Instant <1ms cache hit path
+                val cachedSaavn = resolveSaavnFromCacheOnly(videoId, context, hintDurationSec)
+                if (cachedSaavn != null) {
+                    return Result.success(cachedSaavn)
+                }
+
+                // 2. When track title hint is known, race JioSaavn (parallel queries, tight budget)
+                //    concurrently with YouTube so a JioSaavn miss adds ZERO sequential wait time.
+                if (isUsableHintTitle(hintTitle)) {
+                    val raced = coroutineScope {
+                        val saavnDeferred = async {
+                            withTimeoutOrNull(SAAVN_RACE_BUDGET_MS) {
+                                resolveSaavnFast(
+                                    videoId = videoId,
+                                    playlistId = playlistId,
+                                    context = context,
+                                    hintTitle = hintTitle,
+                                    hintArtist = hintArtist,
+                                    hintDurationSec = hintDurationSec,
+                                )
+                            }
+                        }
+                        val ytDeferred = async {
+                            resolvePlaybackData(videoId, playlistId, audioQuality, connectivityManager, contentHints)
+                        }
+
+                        val ytResult = ytDeferred.await()
+                        val saavnResult = if (ytResult.isSuccess) {
+                            withTimeoutOrNull(SAAVN_GRACE_AFTER_YT_MS) { saavnDeferred.await() }
+                        } else {
+                            saavnDeferred.await()
+                        }
+                        saavnDeferred.cancel()
+
+                        if (saavnResult != null) {
+                            Result.success(saavnResult)
+                        } else {
+                            ytResult
+                        }
+                    }
+
+                    if (raced.isFailure && YouTube.cookie == null) {
+                        Timber.tag(TAG).w("Playback failed for guest. Rotating session and retrying...")
+                        PlaybackLogManager.log(PlaybackLogLevel.BOT, "Playback failed for guest", "Triggering bot detection mitigation")
+                        BotDetectionMitigator.rotateGuestSession()
+                        val retryResult = resolvePlaybackData(videoId, playlistId, audioQuality, connectivityManager, contentHints)
+                        retryResult.onSuccess { BotDetectionMitigator.notifyPlaybackSuccess() }
+                        return retryResult
+                    }
+                    raced.onSuccess { BotDetectionMitigator.notifyPlaybackSuccess() }
+                    return raced
                 }
             }
         }
@@ -144,6 +198,79 @@ object YTPlayerUtils {
 
         firstAttempt.onSuccess { BotDetectionMitigator.notifyPlaybackSuccess() }
         return firstAttempt
+    }
+
+    private suspend fun resolveSaavnFromCacheOnly(
+        videoId: String,
+        context: android.content.Context,
+        hintDurationSec: Int?,
+    ): PlaybackData? = runCatching {
+        val bestSong = SaavnCache.getMatchedSong(videoId) ?: return@runCatching null
+        val qualityKey = context.dataStore.getAsync(SaavnAudioQualityKey, SaavnAudioQuality.QUALITY_320.name)
+        val quality = runCatching { SaavnAudioQuality.valueOf(qualityKey) }
+            .getOrDefault(SaavnAudioQuality.QUALITY_320)
+        var resolvedUrl = SaavnCache.getStreamUrl(bestSong.id, quality.toApiValue())
+        if (resolvedUrl.isNullOrBlank()) {
+            resolvedUrl = SaavnService.selectBestUrl(bestSong.downloadUrl, quality.toApiValue())
+            if (!resolvedUrl.isNullOrBlank()) {
+                SaavnCache.putStreamUrl(bestSong.id, quality.toApiValue(), resolvedUrl)
+            }
+        }
+        if (resolvedUrl.isNullOrBlank()) return@runCatching null
+        if (failedStreamUrls[videoId]?.contains(resolvedUrl) == true) return@runCatching null
+        buildSaavnPlaybackData(bestSong, resolvedUrl, quality, hintDurationSec, null)
+    }.getOrNull()
+
+    private fun buildSaavnPlaybackData(
+        bestSong: SaavnSong,
+        resolvedUrl: String,
+        quality: SaavnAudioQuality,
+        resolvedDuration: Int?,
+        meta: PlayerResponse?,
+    ): PlaybackData {
+        val bitrateBps = when (quality) {
+            SaavnAudioQuality.QUALITY_320 -> 320_000
+            SaavnAudioQuality.QUALITY_160 -> 160_000
+            SaavnAudioQuality.QUALITY_96 -> 96_000
+        }
+        val durSec = resolvedDuration ?: bestSong.duration
+        val contentLength = durSec?.let { dur -> dur.toLong() * (bitrateBps / 8L) }
+        return PlaybackData(
+            audioConfig = meta?.playerConfig?.audioConfig,
+            videoDetails = meta?.videoDetails,
+            playbackTracking = meta?.playbackTracking,
+            format = PlayerResponse.StreamingData.Format(
+                itag = when (quality) {
+                    SaavnAudioQuality.QUALITY_320 -> 141
+                    SaavnAudioQuality.QUALITY_160 -> 140
+                    SaavnAudioQuality.QUALITY_96 -> 139
+                },
+                url = resolvedUrl,
+                mimeType = "audio/mp4; codecs=\"mp4a.40.2\"",
+                bitrate = bitrateBps,
+                width = null,
+                height = null,
+                contentLength = contentLength,
+                quality = quality.toApiValue(),
+                fps = null,
+                qualityLabel = null,
+                averageBitrate = null,
+                audioQuality = quality.toApiValue(),
+                approxDurationMs = null,
+                audioSampleRate = null,
+                audioChannels = null,
+                loudnessDb = null,
+                lastModified = null,
+                signatureCipher = null,
+                cipher = null,
+                audioTrack = null
+            ),
+            streamUrl = resolvedUrl,
+            streamExpiresInSeconds = 3600,
+            streamClient = "JioSaavn",
+            streamHeaders = emptyMap(),
+            isSaavnStream = true
+        )
     }
 
     private suspend fun resolveSaavnFast(
@@ -208,13 +335,31 @@ object YTPlayerUtils {
             )
 
             val queries = SaavnMatcher.queries(target)
-            for (query in queries) {
-                val rawSongs = SaavnService.searchSongs(query).getOrNull()
-                if (!rawSongs.isNullOrEmpty()) {
-                    val matched = SaavnMatcher.best(rawSongs, target)
-                    if (matched != null) {
-                        bestSong = matched
-                        break
+            if (queries.size <= 1) {
+                for (query in queries) {
+                    val rawSongs = SaavnService.searchSongs(query).getOrNull()
+                    if (!rawSongs.isNullOrEmpty()) {
+                        val matched = SaavnMatcher.best(rawSongs, target)
+                        if (matched != null) {
+                            bestSong = matched
+                            break
+                        }
+                    }
+                }
+            } else {
+                // Run candidate JioSaavn queries concurrently to halve search latency
+                val queryResults = coroutineScope {
+                    queries.map { q ->
+                        async { q to SaavnService.searchSongs(q).getOrNull() }
+                    }.map { it.await() }
+                }
+                for ((_, rawSongs) in queryResults) {
+                    if (!rawSongs.isNullOrEmpty()) {
+                        val matched = SaavnMatcher.best(rawSongs, target)
+                        if (matched != null) {
+                            bestSong = matched
+                            break
+                        }
                     }
                 }
             }
@@ -373,13 +518,32 @@ object YTPlayerUtils {
                 ?: musicVideoType.contains("LIVE", ignoreCase = true).takeIf { it },
             isUploaded = isPrivateTrack,
         )
-        val resolvedFallback = fallbackStrategy.resolveClients(effectiveHints)
-        val streamClients = if (MAIN_CLIENT in resolvedFallback) {
-            listOf(MAIN_CLIENT) + (resolvedFallback - MAIN_CLIENT)
-        } else {
-            listOf(MAIN_CLIENT) + resolvedFallback
+        val baseClients = listOf(
+            MAIN_CLIENT,
+            YouTubeClient.ANDROID_VR_1_65_10,
+            YouTubeClient.VISIONOS,
+            YouTubeClient.IPADOS,
+        )
+        val nowMs = System.currentTimeMillis()
+        val rawOrdered = (baseClients + fallbackStrategy.resolveClients(effectiveHints))
+            .distinctBy { clientKey(it) }
+        val promoted = preferredClientKey?.let { pref ->
+            val match = rawOrdered.firstOrNull { clientKey(it) == pref }
+            if (match != null) listOf(match) + rawOrdered.filter { clientKey(it) != pref } else rawOrdered
+        } ?: rawOrdered
+
+        val streamClients = promoted.filter { c ->
+            !isClientExcludedForTrack(videoId, c, nowMs) &&
+                (clientCooldownUntilMs[clientKey(c)] ?: 0L) <= nowMs
+        }.ifEmpty {
+            // If all clients are temporarily cooled down, retry non-excluded clients ordered by oldest cooldown
+            promoted.filter { !isClientExcludedForTrack(videoId, it, nowMs) }
+                .ifEmpty { promoted }
+                .sortedBy { clientCooldownUntilMs[clientKey(it)] ?: 0L }
         }
+        val trackFailedUrls = failedStreamUrls[videoId].orEmpty()
         var successClient: YouTubeClient? = null
+        var fallbackCandidate: Triple<YouTubeClient, PlayerResponse.StreamingData.Format, Pair<String, Int>>? = null
 
         for ((clientIndex, client) in streamClients.withIndex()) {
             format = null
@@ -393,7 +557,7 @@ object YTPlayerUtils {
                 continue
             }
 
-            if (client == MAIN_CLIENT) {
+            if (client == MAIN_CLIENT && !isClientExcludedForTrack(videoId, MAIN_CLIENT, nowMs)) {
                 streamPlayerResponse = retryMainPlayerResponse ?: mainPlayerResponse
             } else {
                 if (client.useWebPoTokens && poToken == null && sessionId != null) {
@@ -441,42 +605,75 @@ object YTPlayerUtils {
                     streamUrl = "${streamUrl}${separator}pot=${poToken.streamingDataPoToken}"
                 }
 
+                if (streamUrl in trackFailedUrls) {
+                    excludeClientForTrack(videoId, currentClient.clientName)
+                    continue
+                }
+
                 streamExpiresInSeconds = streamPlayerResponse.streamingData?.expiresInSeconds
                 if (streamExpiresInSeconds == null) continue
 
                 val isPrivatelyOwned = streamPlayerResponse.videoDetails?.musicVideoType == "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"
 
-                if (client == MAIN_CLIENT || isPrivatelyOwned || clientIndex == streamClients.size - 1) {
+                if (isPrivatelyOwned) {
                     successClient = currentClient
                     break
                 }
 
-                if (validateStatus(streamUrl!!, currentClient.streamHeaders())) {
+                val verdict = StreamHealthProber.probe(streamUrl!!, currentClient.streamHeaders())
+                if (verdict == StreamHealthProber.Verdict.OK) {
+                    preferredClientKey = clientKey(currentClient)
+                    clientCooldownUntilMs.remove(clientKey(currentClient))
                     successClient = currentClient
                     break
                 } else {
+                    if (verdict == StreamHealthProber.Verdict.UNREACHABLE && fallbackCandidate == null) {
+                        fallbackCandidate = Triple(currentClient, format, streamUrl!! to streamExpiresInSeconds)
+                    }
                     if (currentClient.useWebPoTokens) {
                         var nTransformWorked = false
                         try {
                             val nTransformed = CipherDeobfuscator.transformNParamInUrl(streamUrl!!)
-                            if (nTransformed != streamUrl) {
-                                if (validateStatus(nTransformed, currentClient.streamHeaders())) {
-                                    streamUrl = nTransformed
-                                    nTransformWorked = true
-                                    successClient = currentClient
-                                }
+                            if (nTransformed != streamUrl &&
+                                StreamHealthProber.probe(nTransformed, currentClient.streamHeaders()) == StreamHealthProber.Verdict.OK
+                            ) {
+                                streamUrl = nTransformed
+                                nTransformWorked = true
+                                preferredClientKey = clientKey(currentClient)
+                                clientCooldownUntilMs.remove(clientKey(currentClient))
+                                successClient = currentClient
                             }
                         } catch (_: Exception) { }
 
                         if (nTransformWorked) break
                     }
+                    clientCooldownUntilMs[clientKey(currentClient)] = System.currentTimeMillis() + CLIENT_FAILURE_COOLDOWN_MS
+                    excludeClientForTrack(videoId, clientKey(currentClient))
+                    if (clientIndex == streamClients.size - 1 && fallbackCandidate != null) {
+                        successClient = fallbackCandidate.first
+                        format = fallbackCandidate.second
+                        streamUrl = fallbackCandidate.third.first
+                        streamExpiresInSeconds = fallbackCandidate.third.second
+                        break
+                    }
                 }
+            } else {
+                clientCooldownUntilMs[clientKey(client)] = System.currentTimeMillis() + CLIENT_FAILURE_COOLDOWN_MS
             }
         }
 
-        if (streamPlayerResponse == null || streamPlayerResponse.playabilityStatus.status != "OK" || format == null || streamUrl == null || streamExpiresInSeconds == null) {
+        if (successClient == null && fallbackCandidate != null) {
+            successClient = fallbackCandidate.first
+            format = fallbackCandidate.second
+            streamUrl = fallbackCandidate.third.first
+            streamExpiresInSeconds = fallbackCandidate.third.second
+        }
+
+        if (successClient == null || format == null || streamUrl == null || streamExpiresInSeconds == null) {
             throw Exception("Bad stream player response or non-playable format")
         }
+
+        lastClientUsedForTrack[videoId] = successClient.clientName
 
         PlaybackData(
             audioConfig = audioConfig,
@@ -485,8 +682,8 @@ object YTPlayerUtils {
             format = format!!,
             streamUrl = streamUrl!!,
             streamExpiresInSeconds = streamExpiresInSeconds!!,
-            streamClient = successClient?.clientName ?: "unknown",
-            streamHeaders = successClient?.streamHeaders().orEmpty(),
+            streamClient = successClient.clientName,
+            streamHeaders = successClient.streamHeaders(),
         )
     }
 
@@ -533,36 +730,6 @@ object YTPlayerUtils {
                     AudioQuality.LOW -> -1
                 } + (if (it.mimeType.startsWith("audio/webm")) 10240 else 0)
             }
-    }
-
-    private fun validateStatus(
-        url: String,
-        requestHeaders: Map<String, String>,
-    ): Boolean {
-        try {
-            val requestBuilder = okhttp3.Request.Builder()
-                .head()
-                .url(url)
-
-            requestHeaders.forEach { (name, value) ->
-                requestBuilder.header(name, value)
-            }
-
-            YouTube.cookie?.let { cookie ->
-                requestBuilder.addHeader("Cookie", cookie)
-            }
-
-            httpClient.newCall(requestBuilder.build()).execute().use { response ->
-                return response.isSuccessful
-            }
-        } catch (e: Exception) {
-            reportException(e)
-        }
-        return false
-    }
-
-    private fun reportException(e: Exception) {
-        Timber.tag(logTag).w(e, "Exception reported in YTPlayerUtils")
     }
 
     data class SignatureTimestampResult(
@@ -625,6 +792,10 @@ object YTPlayerUtils {
     }
 
     fun forceRefreshForVideo(videoId: String) {
-        Timber.tag(logTag).d("Force refreshing for videoId: $videoId")
+        val cleanId = videoId.split("/").lastOrNull()?.trim() ?: videoId
+        lastClientUsedForTrack.remove(cleanId)?.let { lastClient ->
+            excludeClientForTrack(cleanId, lastClient)
+        }
+        Timber.tag(logTag).d("Force refreshed & excluded failed client for videoId=$cleanId")
     }
 }

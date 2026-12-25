@@ -31,7 +31,7 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
     private var equalizerEnabled = true
 
     @Volatile
-    private var userPreampDb = -0.9
+    private var userPreampDb = 0.0
 
     @Volatile
     private var bassLevelPercent = 40.0
@@ -77,6 +77,8 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
 
     private val currentGains = DoubleArray(10) { 0.0 }
     private var bandFilters: List<BiquadFilter> = emptyList()
+    @Volatile
+    private var activeBandFilters: Array<BiquadFilter> = emptyArray()
 
     private var buffer: ByteBuffer = EMPTY_BUFFER
     private var outputBuffer: ByteBuffer = EMPTY_BUFFER
@@ -230,6 +232,7 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
             }
             bandFilters[i].updateGain(totalBandGain.coerceIn(-15.0, 15.0))
         }
+        activeBandFilters = bandFilters.filter { kotlin.math.abs(it.gain) > 0.01 }.toTypedArray()
     }
 
     private fun recalculateHeadroomAndPreamp() {
@@ -294,7 +297,7 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
             return false
         }
         if (!equalizerEnabled) return true
-        val hasNonZeroGain = bandFilters.any { kotlin.math.abs(it.gain) > 0.01 }
+        val hasNonZeroGain = activeBandFilters.isNotEmpty()
         val hasPreampOffset = kotlin.math.abs(effectivePreampGain - 1.0) > 0.001
         return !hasNonZeroGain && !hasPreampOffset
     }
@@ -322,45 +325,30 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
         outputBuffer = buffer
     }
 
-    // Dynamic Envelope Limiter state (Peak-tracking, transparent anti-distortion)
-    @Volatile
+    // Dynamic Envelope Limiter state (audio-thread owned; no per-sample volatile barriers)
     private var limiterGainL = 1.0
-    @Volatile
     private var limiterGainR = 1.0
-
-    private fun applyLimiter(sample: Double, isLeft: Boolean): Double {
-        val abs = kotlin.math.abs(sample)
-        val target = if (abs > 0.95) 0.95 / abs else 1.0
-
-        if (isLeft) {
-            if (target < limiterGainL) {
-                limiterGainL = target // Instant attack (< 0.1ms) catches vocal peaks
-            } else {
-                limiterGainL = limiterGainL * 0.9997 + target * 0.0003 // Smooth natural release (~80ms)
-            }
-            return (sample * limiterGainL).coerceIn(-0.98, 0.98)
-        } else {
-            if (target < limiterGainR) {
-                limiterGainR = target
-            } else {
-                limiterGainR = limiterGainR * 0.9997 + target * 0.0003
-            }
-            return (sample * limiterGainR).coerceIn(-0.98, 0.98)
-        }
-    }
 
     private fun processEqualizedAudio(input: ByteBuffer, output: ByteBuffer) {
         val leftBal = if (balanceVal > 0) (1.0 - balanceVal) else 1.0
         val rightBal = if (balanceVal < 0) (1.0 + balanceVal) else 1.0
         val mono = isMonoVal
-        val masterGain = volumeGain * (if (equalizerEnabled) effectivePreampGain else 1.0)
-        val filters = bandFilters
+        val eqActive = equalizerEnabled
+        val limEnabled = limiterEnabled
+        val masterGain = volumeGain * (if (eqActive) effectivePreampGain else 1.0)
+        val filters = activeBandFilters
+        val filterCount = filters.size
         val rev = reverb
+        val revActive = rev != null && rev.enabled && rev.mix > 0.001f
+
+        var limL = limiterGainL
+        var limR = limiterGainR
 
         if (encoding == C.ENCODING_PCM_FLOAT) {
             val sampleCount = input.remaining() / 4
             if (channelCount == 2) {
-                repeat(sampleCount / 2) {
+                val frameCount = sampleCount / 2
+                for (frame in 0 until frameCount) {
                     var l = input.getFloat().toDouble()
                     var r = input.getFloat().toDouble()
 
@@ -370,19 +358,17 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
                         r = m
                     }
 
-                    if (equalizerEnabled) {
-                        for (i in filters.indices) {
+                    if (eqActive) {
+                        for (i in 0 until filterCount) {
                             val f = filters[i]
-                            if (kotlin.math.abs(f.gain) > 0.01) {
-                                f.processStereo(l, r)
-                                l = f.lastOutputLeft
-                                r = f.lastOutputRight
-                            }
+                            f.processStereo(l, r)
+                            l = f.lastOutputLeft
+                            r = f.lastOutputRight
                         }
                     }
 
-                    if (rev != null && rev.enabled && rev.mix > 0.001f) {
-                        rev.processStereo(l, r)
+                    if (revActive) {
+                        rev!!.processStereo(l, r)
                         l = rev.lastOutputL
                         r = rev.lastOutputR
                     }
@@ -390,9 +376,16 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
                     l *= leftBal * masterGain
                     r *= rightBal * masterGain
 
-                    if (limiterEnabled) {
-                        l = applyLimiter(l, true)
-                        r = applyLimiter(r, false)
+                    if (limEnabled) {
+                        val absL = kotlin.math.abs(l)
+                        val targetL = if (absL > 0.95) 0.95 / absL else 1.0
+                        limL = if (targetL < limL) targetL else limL * 0.9997 + targetL * 0.0003
+                        l = (l * limL).coerceIn(-0.98, 0.98)
+
+                        val absR = kotlin.math.abs(r)
+                        val targetR = if (absR > 0.95) 0.95 / absR else 1.0
+                        limR = if (targetR < limR) targetR else limR * 0.9997 + targetR * 0.0003
+                        r = (r * limR).coerceIn(-0.98, 0.98)
                     } else {
                         l = l.coerceIn(-1.0, 1.0)
                         r = r.coerceIn(-1.0, 1.0)
@@ -402,23 +395,23 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
                     output.putFloat(r.toFloat())
                 }
             } else {
-                repeat(sampleCount) {
+                for (frame in 0 until sampleCount) {
                     var s = input.getFloat().toDouble()
-                    if (equalizerEnabled) {
-                        for (i in filters.indices) {
-                            val f = filters[i]
-                            if (kotlin.math.abs(f.gain) > 0.01) {
-                                s = f.processSample(s)
-                            }
+                    if (eqActive) {
+                        for (i in 0 until filterCount) {
+                            s = filters[i].processSample(s)
                         }
                     }
-                    if (rev != null && rev.enabled && rev.mix > 0.001f) {
-                        rev.processStereo(s, s)
+                    if (revActive) {
+                        rev!!.processStereo(s, s)
                         s = (rev.lastOutputL + rev.lastOutputR) * 0.5
                     }
                     s *= masterGain
-                    if (limiterEnabled) {
-                        s = applyLimiter(s, true)
+                    if (limEnabled) {
+                        val absS = kotlin.math.abs(s)
+                        val target = if (absS > 0.95) 0.95 / absS else 1.0
+                        limL = if (target < limL) target else limL * 0.9997 + target * 0.0003
+                        s = (s * limL).coerceIn(-0.98, 0.98)
                     } else {
                         s = s.coerceIn(-1.0, 1.0)
                     }
@@ -427,10 +420,12 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
             }
         } else {
             val sampleCount = input.remaining() / 2
+            val inv32768 = 1.0 / 32768.0
             if (channelCount == 2) {
-                repeat(sampleCount / 2) {
-                    var l = input.getShort().toDouble() / 32768.0
-                    var r = input.getShort().toDouble() / 32768.0
+                val frameCount = sampleCount / 2
+                for (frame in 0 until frameCount) {
+                    var l = input.getShort().toDouble() * inv32768
+                    var r = input.getShort().toDouble() * inv32768
 
                     if (mono) {
                         val m = (l + r) * 0.5
@@ -438,19 +433,17 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
                         r = m
                     }
 
-                    if (equalizerEnabled) {
-                        for (i in filters.indices) {
+                    if (eqActive) {
+                        for (i in 0 until filterCount) {
                             val f = filters[i]
-                            if (kotlin.math.abs(f.gain) > 0.01) {
-                                f.processStereo(l, r)
-                                l = f.lastOutputLeft
-                                r = f.lastOutputRight
-                            }
+                            f.processStereo(l, r)
+                            l = f.lastOutputLeft
+                            r = f.lastOutputRight
                         }
                     }
 
-                    if (rev != null && rev.enabled && rev.mix > 0.001f) {
-                        rev.processStereo(l, r)
+                    if (revActive) {
+                        rev!!.processStereo(l, r)
                         l = rev.lastOutputL
                         r = rev.lastOutputR
                     }
@@ -458,9 +451,16 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
                     l *= leftBal * masterGain
                     r *= rightBal * masterGain
 
-                    if (limiterEnabled) {
-                        l = applyLimiter(l, true)
-                        r = applyLimiter(r, false)
+                    if (limEnabled) {
+                        val absL = kotlin.math.abs(l)
+                        val targetL = if (absL > 0.95) 0.95 / absL else 1.0
+                        limL = if (targetL < limL) targetL else limL * 0.9997 + targetL * 0.0003
+                        l = (l * limL).coerceIn(-0.98, 0.98)
+
+                        val absR = kotlin.math.abs(r)
+                        val targetR = if (absR > 0.95) 0.95 / absR else 1.0
+                        limR = if (targetR < limR) targetR else limR * 0.9997 + targetR * 0.0003
+                        r = (r * limR).coerceIn(-0.98, 0.98)
                     } else {
                         l = l.coerceIn(-0.98, 0.98)
                         r = r.coerceIn(-0.98, 0.98)
@@ -473,26 +473,26 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
                     output.putShort(outR)
                 }
             } else {
-                repeat(sampleCount) {
-                    var s = input.getShort().toDouble() / 32768.0
+                for (frame in 0 until sampleCount) {
+                    var s = input.getShort().toDouble() * inv32768
 
-                    if (equalizerEnabled) {
-                        for (i in filters.indices) {
-                            val f = filters[i]
-                            if (kotlin.math.abs(f.gain) > 0.01) {
-                                s = f.processSample(s)
-                            }
+                    if (eqActive) {
+                        for (i in 0 until filterCount) {
+                            s = filters[i].processSample(s)
                         }
                     }
 
-                    if (rev != null && rev.enabled && rev.mix > 0.001f) {
-                        rev.processStereo(s, s)
+                    if (revActive) {
+                        rev!!.processStereo(s, s)
                         s = (rev.lastOutputL + rev.lastOutputR) * 0.5
                     }
 
                     s *= masterGain
-                    if (limiterEnabled) {
-                        s = applyLimiter(s, true)
+                    if (limEnabled) {
+                        val absS = kotlin.math.abs(s)
+                        val target = if (absS > 0.95) 0.95 / absS else 1.0
+                        limL = if (target < limL) target else limL * 0.9997 + target * 0.0003
+                        s = (s * limL).coerceIn(-0.98, 0.98)
                     } else {
                         s = s.coerceIn(-0.98, 0.98)
                     }
@@ -502,6 +502,9 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
                 }
             }
         }
+
+        limiterGainL = limL
+        limiterGainR = limR
     }
 
     private fun processBypassAudio(input: ByteBuffer, output: ByteBuffer) {
@@ -588,6 +591,7 @@ class CustomEqualizerAudioProcessor : AudioProcessor {
         encoding = C.ENCODING_INVALID
         isActive = false
         bandFilters = emptyList()
+        activeBandFilters = emptyArray()
         reverb = null
     }
 

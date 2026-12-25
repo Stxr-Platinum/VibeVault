@@ -81,6 +81,18 @@ internal class StreamUrlCache(
         }
     }
 
+    fun invalidateByUrl(url: String) {
+        synchronized(entries) {
+            val matchingKeys = entries.entries
+                .filter { it.value.stream.url == url }
+                .map { it.key }
+            for (key in matchingKeys) {
+                entries.remove(key)
+                advanceGeneration(key)
+            }
+        }
+    }
+
     private fun advanceGeneration(mediaId: String) {
         generations[mediaId] = (generations[mediaId] ?: 0L) + 1L
     }

@@ -39,6 +39,10 @@ class StreamResolver @Inject constructor(
     private val inFlightVideoIdResolutions = ConcurrentHashMap<String, Deferred<String>>()
     private val inFlightResolutions = ConcurrentHashMap<String, Deferred<CachedStreamUrl>>()
 
+    fun onStreamRefused(url: String) {
+        streamUrlCache.invalidateByUrl(url)
+    }
+
     fun invalidateCacheForTrack(key: String) {
         val cleanKey = key.split("/").lastOrNull()?.trim() ?: key
         streamUrlCache.invalidate(key)

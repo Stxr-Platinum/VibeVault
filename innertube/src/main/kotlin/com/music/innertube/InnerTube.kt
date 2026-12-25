@@ -101,10 +101,10 @@ class InnerTube {
                     )
                 )
                 
-                // Timeout configurations
-                connectTimeout(30, java.util.concurrent.TimeUnit.SECONDS)
-                readTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
-                writeTimeout(60, java.util.concurrent.TimeUnit.SECONDS)
+                // Timeout configurations (bounded for fast client rotation)
+                connectTimeout(10, java.util.concurrent.TimeUnit.SECONDS)
+                readTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
+                writeTimeout(15, java.util.concurrent.TimeUnit.SECONDS)
                 
                 // Enable HTTP/2 for better performance
                 protocols(listOf(okhttp3.Protocol.HTTP_2, okhttp3.Protocol.HTTP_1_1))
@@ -120,19 +120,53 @@ class InnerTube {
                     )
                 )
                 
-                // Apply IP version filtering
+                // Cached IPv4-first DNS lookup with 5-minute TTL and single-flight coalescing
                 dns(object : Dns {
+                    private val cache = java.util.concurrent.ConcurrentHashMap<String, Pair<List<InetAddress>, Long>>()
+                    private val inFlight = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.CompletableFuture<List<InetAddress>>>()
+                    private val ttlMs = 5 * 60_000L
+
                     override fun lookup(hostname: String): List<InetAddress> {
-                        val addresses = Dns.SYSTEM.lookup(hostname)
-                        return when (this@InnerTube.ipVersion) {
-                            IpVersion.IPV4 -> addresses.filter { it is Inet4Address }.ifEmpty { addresses }
-                            IpVersion.IPV6 -> addresses.filter { it is Inet6Address }.ifEmpty { addresses }
-                            IpVersion.AUTO -> {
-                                // Prioritize IPv4 to fix prevalent home Wi-Fi IPv6 routing blackholes
-                                val ipv4 = addresses.filterIsInstance<Inet4Address>()
-                                val ipv6 = addresses.filterIsInstance<Inet6Address>()
-                                ipv4 + ipv6
+                        val key = "${hostname.lowercase()}:${this@InnerTube.ipVersion.name}"
+                        val now = System.currentTimeMillis()
+                        val cached = cache[key]
+                        if (cached != null && now - cached.second < ttlMs) {
+                            return cached.first
+                        }
+                        val mine = java.util.concurrent.CompletableFuture<List<InetAddress>>()
+                        val existing = inFlight.putIfAbsent(key, mine)
+                        if (existing != null) {
+                            return try {
+                                existing.get(5, java.util.concurrent.TimeUnit.SECONDS)
+                            } catch (e: Exception) {
+                                cached?.first ?: throw (e.cause ?: e)
                             }
+                        }
+                        return try {
+                            val addresses = Dns.SYSTEM.lookup(hostname)
+                            val ordered = when (this@InnerTube.ipVersion) {
+                                IpVersion.IPV4 -> addresses.filterIsInstance<Inet4Address>().ifEmpty { addresses }
+                                IpVersion.IPV6 -> addresses.filterIsInstance<Inet6Address>().ifEmpty { addresses }
+                                IpVersion.AUTO -> {
+                                    val ipv4 = addresses.filterIsInstance<Inet4Address>()
+                                    val ipv6 = addresses.filterIsInstance<Inet6Address>()
+                                    ipv4 + ipv6
+                                }
+                            }
+                            if (cache.size >= 128) cache.clear()
+                            cache[key] = ordered to System.currentTimeMillis()
+                            mine.complete(ordered)
+                            ordered
+                        } catch (t: Throwable) {
+                            if (cached != null) {
+                                mine.complete(cached.first)
+                                cached.first
+                            } else {
+                                mine.completeExceptionally(t)
+                                throw t
+                            }
+                        } finally {
+                            inFlight.remove(key, mine)
                         }
                     }
                 })
@@ -155,9 +189,9 @@ class InnerTube {
 
         // Request timeout configuration
         install(HttpTimeout) {
-            requestTimeoutMillis = 60000
-            connectTimeoutMillis = 30000
-            socketTimeoutMillis = 60000
+            requestTimeoutMillis = 20000
+            connectTimeoutMillis = 10000
+            socketTimeoutMillis = 15000
         }
 
         defaultRequest {
@@ -247,7 +281,7 @@ class InnerTube {
         playlistId: String?,
         signatureTimestamp: Int?,
         poToken: String? = null,
-    ) = withRetry {
+    ) = withRetry(maxAttempts = 2, initialDelay = 150L) {
         httpClient.post("player") {
             ytClient(client, setLogin = true)
             setBody(

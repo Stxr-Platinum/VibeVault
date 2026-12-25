@@ -49,4 +49,30 @@ class StreamUrlCacheTest {
         assertFalse(stored)
         assertNull(cache["vid1"])
     }
+
+    @Test
+    fun invalidateByUrlEvictsMatchingEntriesAndAdvancesGeneration() {
+        val cache = StreamUrlCache(maxEntries = 10, currentTimeMillis = { 1_000L })
+        cache.put(
+            mediaId = "vid1",
+            url = "https://cdn.example.com/bad.webm",
+            requestHeaders = emptyMap(),
+            clientName = "ANDROID_VR",
+            expiresInSeconds = 120,
+        )
+        cache.put(
+            mediaId = "vid2",
+            url = "https://cdn.example.com/good.webm",
+            requestHeaders = emptyMap(),
+            clientName = "VISIONOS",
+            expiresInSeconds = 120,
+        )
+
+        val genBefore = cache.generation("vid1")
+        cache.invalidateByUrl("https://cdn.example.com/bad.webm")
+
+        assertNull(cache["vid1"])
+        assertEquals("https://cdn.example.com/good.webm", cache["vid2"]?.url)
+        assertTrue(cache.generation("vid1") > genBefore)
+    }
 }
