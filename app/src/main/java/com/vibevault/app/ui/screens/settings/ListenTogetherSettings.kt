@@ -37,8 +37,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.Scaffold
@@ -83,8 +81,10 @@ import com.vibevault.app.data.listentogether.LogLevel
 import com.vibevault.app.data.listentogether.RoomRole
 import com.vibevault.app.ui.components.DefaultDialog
 import com.vibevault.app.ui.components.IconButton
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.Material3SettingsGroup
 import com.vibevault.app.ui.components.Material3SettingsItem
+import com.vibevault.app.ui.components.SettingsSwitch
 import com.vibevault.app.ui.utils.backToMain
 import com.vibevault.app.utils.rememberPreference
 import com.vibevault.app.ui.viewmodels.ListenTogetherViewModel
@@ -354,9 +354,9 @@ fun ListenTogetherSettings(
     ) { innerPadding ->
         Column(
             Modifier
-                .padding(innerPadding)
+                .padding(top = innerPadding.calculateTopPadding())
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
+                .padding(start = 16.dp, end = 16.dp, bottom = LocalBottomBarPadding.current + 16.dp)
         ) {
             // Settings section
             val selectedServer = remember(serverUrl) { ListenTogetherServers.findByUrl(serverUrl) }
@@ -386,19 +386,10 @@ fun ListenTogetherSettings(
                             Text(stringResource(R.string.listen_together_auto_approval_desc))
                         },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = autoApproval,
                                 onCheckedChange = { autoApproval = it },
-                                enabled = roomState == null || role != RoomRole.GUEST,
-                                thumbContent = {
-                                    Icon(
-                                        painter = painterResource(
-                                            id = if (autoApproval) R.drawable.check else R.drawable.close
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize),
-                                    )
-                                }
+                                enabled = roomState == null || role != RoomRole.GUEST
                             )
                         },
                         onClick = { if (roomState == null || role != RoomRole.GUEST) autoApproval = !autoApproval }
@@ -412,18 +403,9 @@ fun ListenTogetherSettings(
                             Text(stringResource(R.string.listen_together_sync_volume_desc))
                         },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = syncHostVolume,
-                                onCheckedChange = { syncHostVolume = it },
-                                thumbContent = {
-                                    Icon(
-                                        painter = painterResource(
-                                            id = if (syncHostVolume) R.drawable.check else R.drawable.close
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize),
-                                    )
-                                }
+                                onCheckedChange = { syncHostVolume = it }
                             )
                         },
                         onClick = { syncHostVolume = !syncHostVolume }
@@ -437,18 +419,9 @@ fun ListenTogetherSettings(
                             Text(stringResource(R.string.listen_together_smart_resync_desc))
                         },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = smartResync,
-                                onCheckedChange = { smartResync = it },
-                                thumbContent = {
-                                    Icon(
-                                        painter = painterResource(
-                                            id = if (smartResync) R.drawable.check else R.drawable.close
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize),
-                                    )
-                                }
+                                onCheckedChange = { smartResync = it }
                             )
                         },
                         onClick = { smartResync = !smartResync }
@@ -482,8 +455,6 @@ fun ListenTogetherSettings(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-
-            Spacer(modifier = Modifier.height(36.dp))
         }
     }
 }

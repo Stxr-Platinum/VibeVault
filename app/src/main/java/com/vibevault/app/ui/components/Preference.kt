@@ -5,6 +5,10 @@
 
 package com.vibevault.app.ui.components
 
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.AnimationSpec
+import androidx.compose.animation.core.snap
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -35,6 +39,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -43,6 +48,7 @@ import androidx.compose.ui.text.input.TextFieldValue
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.vibevault.app.R
+import com.vibevault.app.ui.theme.rememberReduceMotion
 import kotlin.math.roundToInt
 
 @Composable
@@ -196,23 +202,54 @@ fun SwitchPreference(
         description = description,
         icon = icon,
         trailingContent = {
-            Switch(
+            SettingsSwitch(
                 checked = checked,
                 onCheckedChange = onCheckedChange,
                 enabled = isEnabled,
-                thumbContent = {
-                    Icon(
-                        painter = painterResource(
-                            id = if (checked) R.drawable.check else R.drawable.close
-                        ),
-                        contentDescription = null,
-                        modifier = Modifier.size(SwitchDefaults.IconSize),
-                    )
-                }
             )
         },
         onClick = { onCheckedChange(!checked) },
         isEnabled = isEnabled
+    )
+}
+
+/** The settings toggle: Material's switch moves its thumb but jumps between colours, so they are blended here. */
+@Composable
+fun SettingsSwitch(
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier,
+    enabled: Boolean = true,
+) {
+    val scheme = MaterialTheme.colorScheme
+    val spec: AnimationSpec<Color> = if (rememberReduceMotion()) snap() else tween(220)
+    val track by animateColorAsState(if (checked) scheme.primary else scheme.surfaceContainerHighest, spec, label = "switchTrack")
+    val thumb by animateColorAsState(if (checked) scheme.onPrimary else scheme.outline, spec, label = "switchThumb")
+    val border by animateColorAsState(if (checked) scheme.primary else scheme.outline, spec, label = "switchBorder")
+    val icon by animateColorAsState(if (checked) scheme.primary else scheme.surfaceContainerHighest, spec, label = "switchIcon")
+
+    Switch(
+        checked = checked,
+        onCheckedChange = onCheckedChange,
+        modifier = modifier,
+        enabled = enabled,
+        thumbContent = {
+            Icon(
+                painter = painterResource(if (checked) R.drawable.check else R.drawable.close),
+                contentDescription = null,
+                modifier = Modifier.size(SwitchDefaults.IconSize),
+            )
+        },
+        colors = SwitchDefaults.colors(
+            checkedThumbColor = thumb,
+            checkedTrackColor = track,
+            checkedBorderColor = border,
+            checkedIconColor = icon,
+            uncheckedThumbColor = thumb,
+            uncheckedTrackColor = track,
+            uncheckedBorderColor = border,
+            uncheckedIconColor = icon,
+        ),
     )
 }
 

@@ -3,6 +3,11 @@ package com.vibevault.app.ui
 import android.content.Intent
 import android.os.Bundle
 import android.util.Log
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.ui.layout.onSizeChanged
+import com.vibevault.app.ui.components.LocalBottomBarPadding
+import com.vibevault.app.ui.components.MINI_PLAYER_HEIGHT
 import com.vibevault.app.ui.viewmodel.AuthViewModel
 import com.vibevault.app.core.session.SessionManager
 import com.vibevault.app.data.sync.RealtimeSyncManager
@@ -44,12 +49,9 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MusicNote
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -84,27 +86,23 @@ import androidx.core.graphics.drawable.toBitmap
 import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.widthIn
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.vibevault.app.ui.components.MiniPlayer
 import com.vibevault.app.ui.components.FloatingBottomBar
+import com.vibevault.app.ui.components.SpotifyWebPlayer
 import com.vibevault.app.ui.components.BottomTab
 import com.vibevault.app.ui.components.FLOATING_BAR_MAX_WIDTH
 import com.vibevault.app.ui.icons.BitChordIcons
 import com.vibevault.app.ui.navigation.AppNavHost
 import com.vibevault.app.ui.navigation.Screen
-import com.vibevault.app.ui.navigation.VibeBottomBar
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeSource
 import com.vibevault.app.constants.DynamicBackgroundKey
 import com.vibevault.app.constants.DynamicThemeKey
 import com.vibevault.app.constants.EnableHighRefreshRateKey
 import android.os.Build
 import com.vibevault.app.utils.rememberPreference
-import com.vibevault.app.ui.theme.VibePrimary
 import com.vibevault.app.ui.theme.VibeVaultTheme
 import com.vibevault.app.ui.theme.extractThemeColor
 import com.vibevault.app.ui.viewmodel.MainViewModel
@@ -113,6 +111,9 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.CachePolicy
 import dagger.hilt.android.AndroidEntryPoint
+
+private val CHROME_GAP = 8.dp
+private val CHROME_BOTTOM_MARGIN = 2.dp
 
 /**
  * MainActivity — Single-activity with Scaffold, bottom nav,
@@ -284,30 +285,23 @@ class MainActivity : ComponentActivity() {
                         }
                     }
                 } else {
-                    Box(modifier = Modifier.fillMaxSize().background(Color(0xFF050505))) {
-                        if (dynamicBackground) {
-                            if (currentTrack != null) {
-                                coil.compose.AsyncImage(
-                                    model = currentTrack!!.albumImageUrl,
-                                    contentDescription = null,
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier
-                                        .fillMaxSize()
-                                        .scale(1.2f)
-                                        .alpha(0.85f)
-                                        .blur(22.dp)
-                                )
-                            }
-                            // Deep dark overlay to keep text readable
-                            Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
-                        }
-                        
+                    Box(modifier = Modifier.fillMaxSize()) {
                         val mainHazeState = rememberImmersiveHazeState()
                         val liquidGlassActive = rememberLiquidGlassActive()
                         val pageBackdrop = rememberImmersiveBackdrop()
                         val chromeState = rememberImmersiveChromeState()
                         val reduceMotion = rememberReduceMotion()
                         LaunchedEffect(currentRoute) { chromeState.expand() }
+                        val hasMiniPlayer = currentTrack != null
+                        LaunchedEffect(hasMiniPlayer) { chromeState.canMinimize = hasMiniPlayer }
+
+                        // Kept outside the bar, so its height survives the folded and hidden states.
+                        val density = LocalDensity.current
+                        var tabBarHeight by remember { mutableStateOf(73.dp) }
+                        // The height of the expanded chrome even while it is folded or hidden: lists must not jump.
+                        val bottomBarPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding() +
+                            CHROME_BOTTOM_MARGIN + tabBarHeight +
+                            if (hasMiniPlayer) CHROME_GAP + MINI_PLAYER_HEIGHT else 0.dp
                         val frostBackdrop = if (!liquidGlassActive && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
                             pageBackdrop
                         } else null
@@ -333,17 +327,17 @@ class MainActivity : ComponentActivity() {
                             LocalImmersiveBackdrop provides if (liquidGlassActive) pageBackdrop else null,
                             LocalImmersiveFrostPage provides frostBackdrop,
                             LocalImmersiveChrome provides chromeState,
+                            LocalBottomBarPadding provides bottomBarPadding,
                         ) {
                         Scaffold(
                             modifier = Modifier.fillMaxSize(),
                             containerColor = Color.Transparent,
-                            contentWindowInsets = androidx.compose.foundation.layout.WindowInsets(0, 0, 0, 0),
+                            contentWindowInsets = WindowInsets(0, 0, 0, 0),
                             bottomBar = {
                                 if (currentRoute != Screen.Player.route &&
                                     currentRoute != Screen.Login.route &&
                                     !isReplayStoryOpen
                                 ) {
-                                    val hasMiniPlayer = currentTrack != null
                                     val isMinimized = chromeState.minimized && hasMiniPlayer
                                     val chromeProgress = remember { Animatable(if (isMinimized) 1f else 0f) }
                                     LaunchedEffect(isMinimized) {
@@ -354,21 +348,14 @@ class MainActivity : ComponentActivity() {
                                     }
                                     val showTabs by remember { derivedStateOf { chromeProgress.value < 0.999f } }
                                     val showPill by remember { derivedStateOf { chromeProgress.value > 0.001f } }
-                                    val density = LocalDensity.current
-                                    val pillSizeDp = 64.dp
-                                    val pillPx = with(density) { pillSizeDp.roundToPx() }
-                                    val gapPx = with(density) { 8.dp.roundToPx() }
-                                    val insetPx = with(density) { 14.dp.roundToPx() }
-                                    val navBottomPx = with(density) {
-                                        androidx.compose.foundation.layout.WindowInsets.navigationBars
-                                            .getBottom(density)
-                                    }
+                                    val pillPx = with(density) { MINI_PLAYER_HEIGHT.roundToPx() }
+                                    val gapPx = with(density) { CHROME_GAP.roundToPx() }
 
                                     Box(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .windowInsetsPadding(androidx.compose.foundation.layout.WindowInsets.navigationBars)
-                                            .padding(bottom = 2.dp),
+                                            .windowInsetsPadding(WindowInsets.navigationBars)
+                                            .padding(bottom = CHROME_BOTTOM_MARGIN),
                                         contentAlignment = Alignment.BottomCenter
                                     ) {
                                         Layout(
@@ -379,6 +366,9 @@ class MainActivity : ComponentActivity() {
                                                             tabs = tabs,
                                                             selectedIndex = selectedTab,
                                                             hazeState = mainHazeState,
+                                                            modifier = Modifier.onSizeChanged {
+                                                                tabBarHeight = with(density) { it.height.toDp() }
+                                                            },
                                                             onTabSelected = { index ->
                                                                 val targetRoute = when (index) {
                                                                     0 -> Screen.Home.route
@@ -404,7 +394,7 @@ class MainActivity : ComponentActivity() {
                                                         val pillSource = remember { MutableInteractionSource() }
                                                         Box(
                                                             modifier = Modifier
-                                                                .size(pillSizeDp)
+                                                                .size(MINI_PLAYER_HEIGHT)
                                                                 .immersiveGlassSurface(
                                                                     shape = CircleShape,
                                                                     state = mainHazeState,
@@ -500,21 +490,39 @@ class MainActivity : ComponentActivity() {
                                     }
                                 }
                             }
-                        ) { innerPadding ->
+                        ) { _ ->
+                            // Full-bleed and behind the bars; the artwork background is part of what the glass blurs.
                             Box(
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .immersiveHazeSource()
+                                    .background(Color(0xFF050505))
                             ) {
+                                if (dynamicBackground) {
+                                    currentTrack?.let { track ->
+                                        coil.compose.AsyncImage(
+                                            model = track.albumImageUrl,
+                                            contentDescription = null,
+                                            contentScale = ContentScale.Crop,
+                                            modifier = Modifier
+                                                .fillMaxSize()
+                                                .scale(1.2f)
+                                                .alpha(0.85f)
+                                                .blur(22.dp)
+                                        )
+                                    }
+                                    // Deep dark overlay to keep text readable
+                                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
+                                }
                                 AppNavHost(
                                     navController = navController,
-                                    innerPadding = innerPadding,
                                     playerViewModel = playerViewModel,
                                     startDestination = startDestination!!,
                                     onReplayStoryOpenChange = { isReplayStoryOpen = it }
                                 )
                             }
                         }
+                        SpotifyWebPlayer(playerViewModel)
                         }
                     }
                 }

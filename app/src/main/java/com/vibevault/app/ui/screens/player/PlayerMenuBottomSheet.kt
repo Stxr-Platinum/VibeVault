@@ -1,8 +1,11 @@
 package com.vibevault.app.ui.screens.player
 
-import android.content.Context
+import android.content.ActivityNotFoundException
 import android.content.Intent
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.DrawableRes
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.background
@@ -19,12 +22,14 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -32,7 +37,9 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.vibevault.app.R
 import com.vibevault.app.domain.model.Track
+import com.vibevault.app.ui.components.FloatingFrostedBottomSheet
 
+/** A null callback hides its row. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PlayerMenuBottomSheet(
@@ -46,32 +53,52 @@ fun PlayerMenuBottomSheet(
     onAddToPlaylist: () -> Unit,
     onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
-    onShowDetails: () -> Unit
+    onShowDetails: () -> Unit,
+    sleepTimerActive: Boolean = false,
+    onSleepTimer: (() -> Unit)? = null,
+    onDownloadToFolder: ((Track, Uri) -> Unit)? = null,
+    onUpgradeQuality: (() -> Unit)? = null,
+    onOriginalAudio: (() -> Unit)? = null,
+    audioFormat: String? = null
 ) {
     val context = LocalContext.current
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color(0xFF141414).copy(alpha = 0.96f),
-        scrimColor = Color.Black.copy(alpha = 0.65f),
-        shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(
-                color = Color.White.copy(alpha = 0.25f),
-                width = 36.dp,
-                height = 4.dp
-            )
+    val isLocal = track.source == "local" || track.localPath != null
+    // The song can change while the folder picker is open.
+    var trackToDownload by remember { mutableStateOf(track) }
+    val folderPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { folder ->
+        if (folder != null) {
+            onDownloadToFolder?.invoke(trackToDownload, folder)
+            onDismiss()
         }
-    ) {
+    }
+
+    FloatingFrostedBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp)
-                .padding(bottom = 28.dp)
+                .padding(horizontal = 16.dp)
+                .padding(bottom = 16.dp)
         ) {
-            // ── 1. Header / Top Section: Mini Track Preview ──────────────────────
+            Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                Text(
+                    text = "Options",
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    modifier = Modifier.semantics { heading() }
+                )
+                IconButton(onClick = onDismiss, modifier = Modifier.align(Alignment.CenterEnd)) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = "Close",
+                        tint = Color.White.copy(alpha = 0.7f),
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+
+            // ── 1. Mini Track Preview ────────────────────────────────────────────
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -129,16 +156,6 @@ fun PlayerMenuBottomSheet(
                         modifier = Modifier.size(24.dp)
                     )
                 }
-
-                // Close Button
-                IconButton(onClick = onDismiss) {
-                    Icon(
-                        imageVector = Icons.Default.Close,
-                        contentDescription = "Close",
-                        tint = Color.White.copy(alpha = 0.5f),
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
             }
 
             Spacer(modifier = Modifier.height(14.dp))
@@ -150,6 +167,71 @@ fun PlayerMenuBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(6.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
+                val playbackRows = buildList<@Composable () -> Unit> {
+                    val localOnly = "Not available for local files".takeIf { isLocal }
+                    if (onSleepTimer != null) add {
+                        MenuItemRow(
+                            drawableRes = R.drawable.timer,
+                            title = "Sleep Timer",
+                            subtitle = if (sleepTimerActive) "On, tap to cancel" else "Stop playback after a while",
+                            onClick = {
+                                onDismiss()
+                                onSleepTimer()
+                            }
+                        )
+                    }
+                    if (onDownloadToFolder != null) add {
+                        MenuItemRow(
+                            drawableRes = R.drawable.download,
+                            title = "Download to Folder",
+                            subtitle = localOnly ?: "Save the audio file to a folder you pick",
+                            enabled = !isLocal,
+                            onClick = {
+                                trackToDownload = track
+                                try {
+                                    folderPicker.launch(null)
+                                } catch (e: ActivityNotFoundException) {
+                                    Toast.makeText(context, "This device has no folder picker", Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        )
+                    }
+                    if (onUpgradeQuality != null) add {
+                        MenuItemRow(
+                            drawableRes = R.drawable.trending_up,
+                            title = "Upgrade Quality",
+                            subtitle = localOnly ?: listOfNotNull(audioFormat?.let { "Now $it" }, "Find a higher bitrate").joinToString(" · "),
+                            enabled = !isLocal,
+                            onClick = {
+                                onDismiss()
+                                onUpgradeQuality()
+                            }
+                        )
+                    }
+                    if (onOriginalAudio != null) add {
+                        MenuItemRow(
+                            drawableRes = R.drawable.graphic_eq,
+                            title = "Original Audio",
+                            subtitle = localOnly ?: "Play the original YouTube audio",
+                            enabled = !isLocal,
+                            onClick = {
+                                onDismiss()
+                                onOriginalAudio()
+                            }
+                        )
+                    }
+                }
+                if (playbackRows.isNotEmpty()) {
+                    item {
+                        MenuCardGroup {
+                            playbackRows.forEachIndexed { index, row ->
+                                if (index > 0) MenuDivider()
+                                row()
+                            }
+                        }
+                    }
+                }
+
                 // Group 1: Navigation Actions (Artist & Album)
                 item {
                     val hasAlbum = !track.isVideo && (!track.albumId.isNullOrBlank() || (track.album.isNotBlank() && track.album != "Unknown Album" && track.album != "Unknown"))
@@ -164,10 +246,7 @@ fun PlayerMenuBottomSheet(
                             }
                         )
                         if (hasAlbum) {
-                            HorizontalDivider(
-                                color = Color.White.copy(alpha = 0.05f),
-                                modifier = Modifier.padding(horizontal = 16.dp)
-                            )
+                            MenuDivider()
                             MenuItemRow(
                                 drawableRes = R.drawable.album,
                                 title = "View Album",
@@ -194,10 +273,7 @@ fun PlayerMenuBottomSheet(
                                 onAddToPlaylist()
                             }
                         )
-                        HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.05f),
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
+                        MenuDivider()
                         MenuItemRow(
                             drawableRes = R.drawable.queue_music,
                             title = "Play Next",
@@ -208,10 +284,7 @@ fun PlayerMenuBottomSheet(
                                 onDismiss()
                             }
                         )
-                        HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.05f),
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
+                        MenuDivider()
                         MenuItemRow(
                             drawableRes = R.drawable.add,
                             title = "Add to Queue",
@@ -237,10 +310,7 @@ fun PlayerMenuBottomSheet(
                                 onOpenEqualizer()
                             }
                         )
-                        HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.05f),
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
+                        MenuDivider()
                         MenuItemRow(
                             drawableRes = R.drawable.share,
                             title = "Share",
@@ -257,10 +327,7 @@ fun PlayerMenuBottomSheet(
                                 onDismiss()
                             }
                         )
-                        HorizontalDivider(
-                            color = Color.White.copy(alpha = 0.05f),
-                            modifier = Modifier.padding(horizontal = 16.dp)
-                        )
+                        MenuDivider()
                         MenuItemRow(
                             drawableRes = R.drawable.info,
                             title = "Song Info / Details",
@@ -298,16 +365,26 @@ private fun MenuCardGroup(
 }
 
 @Composable
+private fun MenuDivider() {
+    HorizontalDivider(
+        color = Color.White.copy(alpha = 0.05f),
+        modifier = Modifier.padding(horizontal = 16.dp)
+    )
+}
+
+@Composable
 private fun MenuItemRow(
     @DrawableRes drawableRes: Int,
     title: String,
     subtitle: String? = null,
+    enabled: Boolean = true,
     onClick: () -> Unit
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick)
+            .alpha(if (enabled) 1f else 0.45f)
+            .clickable(enabled = enabled, onClick = onClick)
             .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {

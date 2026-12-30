@@ -1,10 +1,15 @@
 package com.vibevault.app.ui.navigation
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
@@ -16,11 +21,8 @@ import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -30,6 +32,8 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.vibevault.app.constants.HomeLayoutMode
 import com.vibevault.app.constants.HomeLayoutModeKey
+import com.vibevault.app.ui.components.FloatingFrostedBottomSheet
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.immersive.motion.ImmersiveMotion
 import com.vibevault.app.ui.immersive.shell.backdrop.backdrops.LocalBackdropSourceAlpha
 import com.vibevault.app.ui.theme.rememberReduceMotion
@@ -53,7 +57,6 @@ import com.vibevault.app.utils.rememberPreference
 @Composable
 fun AppNavHost(
     navController: NavHostController,
-    innerPadding: PaddingValues,
     playerViewModel: PlayerViewModel,
     startDestination: String,
     onReplayStoryOpenChange: (Boolean) -> Unit = {}
@@ -69,13 +72,15 @@ fun AppNavHost(
         popExitTransition = { ImmersiveMotion.Pages.popExit(reduceState.value)(this) },
     ) {
         composable(Screen.Login.route) {
-            LoginScreen(
-                onLoginSuccess = {
-                    navController.navigate(Screen.Home.route) {
-                        popUpTo(Screen.Login.route) { inclusive = true }
+            WithoutBottomBar {
+                LoginScreen(
+                    onLoginSuccess = {
+                        navController.navigate(Screen.Home.route) {
+                            popUpTo(Screen.Login.route) { inclusive = true }
+                        }
                     }
-                }
-            )
+                )
+            }
         }
         composable(Screen.Home.route) {
             val (homeLayoutValue) = rememberPreference(HomeLayoutModeKey, HomeLayoutMode.REFINED.value)
@@ -119,7 +124,7 @@ fun AppNavHost(
             }
 
             CompositionLocalProvider(LocalBackdropSourceAlpha provides alphaProvider) {
-                androidx.compose.foundation.layout.Box(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .graphicsLayer { this.alpha = fade.value }
@@ -147,7 +152,8 @@ fun AppNavHost(
                                         navController.navigate("likedSongs")
                                     },
                                     onProfileClick = onProfileClick,
-                                    onSettingsClick = onSettingsClick
+                                    onSettingsClick = onSettingsClick,
+                                    onListenTogetherClick = onListenTogetherClick
                                 )
                             }
                         }
@@ -172,21 +178,6 @@ fun AppNavHost(
                 onBack = { navController.popBackStack() }
             )
         }
-
-        
-        // Dummy routes to prevent crashes until they are fully ported
-        composable("listen_together/chat") {
-            androidx.compose.foundation.layout.Box(androidx.compose.ui.Modifier.fillMaxSize()) {
-                androidx.compose.material3.Text("Chat coming soon!", modifier = androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.Center))
-                androidx.compose.material3.TextButton(
-                    onClick = { navController.popBackStack() },
-                    modifier = androidx.compose.ui.Modifier.align(androidx.compose.ui.Alignment.TopStart)
-                ) {
-                    androidx.compose.material3.Text("Back")
-                }
-            }
-        }
-        
 
         composable(Screen.EditProfile.route) {
             com.vibevault.app.ui.screens.profile.EditProfileScreen(
@@ -381,7 +372,7 @@ fun AppNavHost(
                     showShareSheet = true
                 },
                 contentPadding = PaddingValues(
-                    bottom = innerPadding.calculateBottomPadding().coerceAtLeast(90.dp)
+                    bottom = LocalBottomBarPadding.current + 16.dp
                 ),
                 onBack = { navController.popBackStack() },
             )
@@ -403,7 +394,7 @@ fun AppNavHost(
 
             if (showShareSheet) {
                 state.summary?.let { summary ->
-                    ModalBottomSheet(
+                    FloatingFrostedBottomSheet(
                         onDismissRequest = { showShareSheet = false },
                     ) {
                         ReplayShareSheet(
@@ -466,18 +457,20 @@ fun AppNavHost(
             popExitTransition = { slideOutOfContainer(AnimatedContentTransitionScope.SlideDirection.Down, animationSpec = tween(400)) }
         ) { backStackEntry ->
             val trackId = backStackEntry.arguments?.getString("trackId")
-            PlayerScreen(
-                trackId = trackId,
-                onBackClick = { navController.popBackStack() },
-                onListenTogetherClick = { navController.navigate(Screen.ListenTogether.route) },
-                onArtistClick = { artistName ->
-                    navController.navigate(Screen.Artist.createRoute(artistName))
-                },
-                onAlbumClick = { albumTarget ->
-                    navController.navigate(Screen.Album.createRoute(albumTarget))
-                },
-                viewModel = playerViewModel
-            )
+            WithoutBottomBar {
+                PlayerScreen(
+                    trackId = trackId,
+                    onBackClick = { navController.popBackStack() },
+                    onListenTogetherClick = { navController.navigate(Screen.ListenTogether.route) },
+                    onArtistClick = { artistName ->
+                        navController.navigate(Screen.Artist.createRoute(artistName))
+                    },
+                    onAlbumClick = { albumTarget ->
+                        navController.navigate(Screen.Album.createRoute(albumTarget))
+                    },
+                    viewModel = playerViewModel
+                )
+            }
         }
         composable(Screen.Artist.route) { backStackEntry ->
             val artistName = backStackEntry.arguments?.getString("artistName") ?: ""
@@ -506,13 +499,23 @@ fun AppNavHost(
             com.vibevault.app.ui.screens.listentogether.ListenTogetherScreen(
                 navController = navController,
                 showTopBar = true,
-                bottomPadding = innerPadding.calculateBottomPadding()
+                bottomPadding = LocalBottomBarPadding.current
             )
         }
         composable("listen_together/chat") {
-            com.vibevault.app.ui.screens.listentogether.CommentTogetherScreen(
-                navController = navController
-            )
+            // The message field sits at the bottom of this page, so the whole page ends above the bars.
+            val clearance = PaddingValues(bottom = LocalBottomBarPadding.current)
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.background)
+                    .padding(clearance)
+                    .consumeWindowInsets(clearance)
+            ) {
+                com.vibevault.app.ui.screens.listentogether.CommentTogetherScreen(
+                    navController = navController
+                )
+            }
         }
         
         composable(Screen.Settings.route) {
@@ -566,6 +569,15 @@ fun AppNavHost(
             )
         }
     }
+}
+
+/** For pages without the floating bars: only the system navigation bar is left to clear. */
+@Composable
+private fun WithoutBottomBar(content: @Composable () -> Unit) {
+    CompositionLocalProvider(
+        LocalBottomBarPadding provides WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding(),
+        content = content
+    )
 }
 
 tailrec fun android.content.Context.findActivity(): android.app.Activity? = when (this) {

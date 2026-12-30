@@ -9,14 +9,11 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.filled.Check
-import androidx.compose.material.icons.filled.Close
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -24,8 +21,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarScrollBehavior
@@ -45,8 +40,10 @@ import com.vibevault.app.constants.SponsorBlockSkipNonMusicKey
 import com.vibevault.app.constants.SponsorBlockSkipPreviewFillerKey
 import com.vibevault.app.constants.SponsorBlockSkipSelfPromoKey
 import com.vibevault.app.constants.SponsorBlockSkipSponsorKey
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.Material3SettingsGroup
 import com.vibevault.app.ui.components.Material3SettingsItem
+import com.vibevault.app.ui.components.SettingsSwitch
 import com.vibevault.app.utils.rememberPreference
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -107,9 +104,9 @@ fun SponsorBlockSettings(
     ) { innerPadding ->
         Column(
             modifier = Modifier
-                .padding(innerPadding)
+                .padding(top = innerPadding.calculateTopPadding())
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
+                .padding(start = 16.dp, end = 16.dp, bottom = LocalBottomBarPadding.current + 16.dp)
         ) {
             Text(
                 text = stringResource(R.string.sponsorblock_desc),
@@ -152,16 +149,9 @@ fun SponsorBlockSettings(
                         style = MaterialTheme.typography.titleMedium,
                         color = contentColor
                     )
-                    Switch(
+                    SettingsSwitch(
                         checked = sponsorBlockEnabled,
-                        onCheckedChange = onSponsorBlockEnabledChange,
-                        thumbContent = {
-                            Icon(
-                                imageVector = if (sponsorBlockEnabled) Icons.Default.Check else Icons.Default.Close,
-                                contentDescription = null,
-                                modifier = Modifier.size(SwitchDefaults.IconSize)
-                            )
-                        }
+                        onCheckedChange = onSponsorBlockEnabledChange
                     )
                 }
             }
@@ -176,17 +166,10 @@ fun SponsorBlockSettings(
                         title = { Text(stringResource(R.string.sponsorblock_skip_non_music)) },
                         description = { Text(stringResource(R.string.sponsorblock_skip_non_music_desc)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = skipNonMusic,
                                 onCheckedChange = onSkipNonMusicChange,
-                                enabled = sponsorBlockEnabled,
-                                thumbContent = {
-                                    Icon(
-                                        imageVector = if (skipNonMusic) Icons.Default.Check else Icons.Default.Close,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                enabled = sponsorBlockEnabled
                             )
                         },
                         enabled = sponsorBlockEnabled,
@@ -196,17 +179,10 @@ fun SponsorBlockSettings(
                         title = { Text(stringResource(R.string.sponsorblock_skip_sponsor)) },
                         description = { Text(stringResource(R.string.sponsorblock_skip_sponsor_desc)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = skipSponsor,
                                 onCheckedChange = onSkipSponsorChange,
-                                enabled = sponsorBlockEnabled,
-                                thumbContent = {
-                                    Icon(
-                                        imageVector = if (skipSponsor) Icons.Default.Check else Icons.Default.Close,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                enabled = sponsorBlockEnabled
                             )
                         },
                         enabled = sponsorBlockEnabled,
@@ -216,17 +192,10 @@ fun SponsorBlockSettings(
                         title = { Text(stringResource(R.string.sponsorblock_skip_selfpromo)) },
                         description = { Text(stringResource(R.string.sponsorblock_skip_selfpromo_desc)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = skipSelfPromo,
                                 onCheckedChange = onSkipSelfPromoChange,
-                                enabled = sponsorBlockEnabled,
-                                thumbContent = {
-                                    Icon(
-                                        imageVector = if (skipSelfPromo) Icons.Default.Check else Icons.Default.Close,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                enabled = sponsorBlockEnabled
                             )
                         },
                         enabled = sponsorBlockEnabled,
@@ -236,17 +205,10 @@ fun SponsorBlockSettings(
                         title = { Text(stringResource(R.string.sponsorblock_skip_interaction)) },
                         description = { Text(stringResource(R.string.sponsorblock_skip_interaction_desc)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = skipInteraction,
                                 onCheckedChange = onSkipInteractionChange,
-                                enabled = sponsorBlockEnabled,
-                                thumbContent = {
-                                    Icon(
-                                        imageVector = if (skipInteraction) Icons.Default.Check else Icons.Default.Close,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                enabled = sponsorBlockEnabled
                             )
                         },
                         enabled = sponsorBlockEnabled,
@@ -256,17 +218,10 @@ fun SponsorBlockSettings(
                         title = { Text(stringResource(R.string.sponsorblock_skip_intro_outro)) },
                         description = { Text(stringResource(R.string.sponsorblock_skip_intro_outro_desc)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = skipIntroOutro,
                                 onCheckedChange = onSkipIntroOutroChange,
-                                enabled = sponsorBlockEnabled,
-                                thumbContent = {
-                                    Icon(
-                                        imageVector = if (skipIntroOutro) Icons.Default.Check else Icons.Default.Close,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                enabled = sponsorBlockEnabled
                             )
                         },
                         enabled = sponsorBlockEnabled,
@@ -276,17 +231,10 @@ fun SponsorBlockSettings(
                         title = { Text(stringResource(R.string.sponsorblock_skip_preview_filler)) },
                         description = { Text(stringResource(R.string.sponsorblock_skip_preview_filler_desc)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = skipPreviewFiller,
                                 onCheckedChange = onSkipPreviewFillerChange,
-                                enabled = sponsorBlockEnabled,
-                                thumbContent = {
-                                    Icon(
-                                        imageVector = if (skipPreviewFiller) Icons.Default.Check else Icons.Default.Close,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                enabled = sponsorBlockEnabled
                             )
                         },
                         enabled = sponsorBlockEnabled,
@@ -305,17 +253,10 @@ fun SponsorBlockSettings(
                         title = { Text(stringResource(R.string.sponsorblock_show_toast)) },
                         description = { Text(stringResource(R.string.sponsorblock_show_toast_desc)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = showToast,
                                 onCheckedChange = onShowToastChange,
-                                enabled = sponsorBlockEnabled,
-                                thumbContent = {
-                                    Icon(
-                                        imageVector = if (showToast) Icons.Default.Check else Icons.Default.Close,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                enabled = sponsorBlockEnabled
                             )
                         },
                         enabled = sponsorBlockEnabled,
@@ -323,8 +264,6 @@ fun SponsorBlockSettings(
                     )
                 )
             )
-
-            Spacer(modifier = Modifier.height(36.dp))
         }
     }
 }

@@ -12,7 +12,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -21,8 +20,6 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -61,8 +58,10 @@ import com.vibevault.app.constants.SkipSilenceKey
 import com.vibevault.app.constants.StopMusicOnTaskClearKey
 import com.vibevault.app.ui.components.DefaultDialog
 import com.vibevault.app.ui.components.EnumDialog
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.Material3SettingsGroup
 import com.vibevault.app.ui.components.Material3SettingsItem
+import com.vibevault.app.ui.components.SettingsSwitch
 import com.vibevault.app.utils.rememberEnumPreference
 import com.vibevault.app.utils.rememberPreference
 import kotlin.math.roundToInt
@@ -227,9 +226,9 @@ fun PlayerSettings(
     ) { innerPadding ->
         Column(
             Modifier
-                .padding(innerPadding)
+                .padding(top = innerPadding.calculateTopPadding())
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
+                .padding(start = 16.dp, end = 16.dp, bottom = LocalBottomBarPadding.current + 16.dp)
         ) {
             Material3SettingsGroup(
                 title = stringResource(R.string.player),
@@ -289,7 +288,7 @@ fun PlayerSettings(
                         description = { Text(stringResource(R.string.crossfade_desc)) },
                         showBadge = true,
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = crossfadeEnabled,
                                 onCheckedChange = {
                                     if (!crossfadeEnabled) {
@@ -297,15 +296,6 @@ fun PlayerSettings(
                                     } else {
                                         onCrossfadeEnabledChange(false)
                                     }
-                                },
-                                thumbContent = {
-                                    Icon(
-                                        painter = painterResource(
-                                            id = if (crossfadeEnabled) R.drawable.check else R.drawable.close
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
                                 }
                             )
                         },
@@ -366,18 +356,9 @@ fun PlayerSettings(
                             title = { Text(stringResource(R.string.crossfade_gapless)) },
                             description = { Text(stringResource(R.string.crossfade_gapless_desc)) },
                             trailingContent = {
-                                Switch(
+                                SettingsSwitch(
                                     checked = crossfadeGapless,
-                                    onCheckedChange = onCrossfadeGaplessChange,
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (crossfadeGapless) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
+                                    onCheckedChange = onCrossfadeGaplessChange
                                 )
                             },
                             onClick = { onCrossfadeGaplessChange(!crossfadeGapless) },
@@ -389,18 +370,9 @@ fun PlayerSettings(
                             title = { Text(stringResource(R.string.crossfade_manual_skip)) },
                             description = { Text(stringResource(R.string.crossfade_manual_skip_desc)) },
                             trailingContent = {
-                                Switch(
+                                SettingsSwitch(
                                     checked = crossfadeManualSkip,
-                                    onCheckedChange = onCrossfadeManualSkipChange,
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (crossfadeManualSkip) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
+                                    onCheckedChange = onCrossfadeManualSkipChange
                                 )
                             },
                             onClick = { onCrossfadeManualSkipChange(!crossfadeManualSkip) },
@@ -413,18 +385,9 @@ fun PlayerSettings(
                         title = { Text(stringResource(R.string.skip_silence)) },
                         description = { Text(stringResource(R.string.skip_silence_desc)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = skipSilence,
-                                onCheckedChange = onSkipSilenceChange,
-                                thumbContent = {
-                                    Icon(
-                                        painter = painterResource(
-                                            id = if (skipSilence) R.drawable.check else R.drawable.close
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                onCheckedChange = onSkipSilenceChange
                             )
                         },
                         onClick = { onSkipSilenceChange(!skipSilence) },
@@ -435,18 +398,9 @@ fun PlayerSettings(
                         icon = painterResource(R.drawable.volume_up),
                         title = { Text(stringResource(R.string.audio_normalization)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = audioNormalization,
-                                onCheckedChange = onAudioNormalizationChange,
-                                thumbContent = {
-                                    Icon(
-                                        painter = painterResource(
-                                            id = if (audioNormalization) R.drawable.check else R.drawable.close
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                onCheckedChange = onAudioNormalizationChange
                             )
                         },
                         onClick = { onAudioNormalizationChange(!audioNormalization) },
@@ -462,19 +416,10 @@ fun PlayerSettings(
                             )
                         },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = if (crossfadeEnabled) false else audioOffload,
                                 onCheckedChange = onAudioOffloadChange,
-                                enabled = !crossfadeEnabled,
-                                thumbContent = {
-                                    Icon(
-                                        painter = painterResource(
-                                            id = if (!crossfadeEnabled && audioOffload) R.drawable.check else R.drawable.close
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                enabled = !crossfadeEnabled
                             )
                         },
                         onClick = { if (!crossfadeEnabled) onAudioOffloadChange(!audioOffload) },
@@ -494,18 +439,9 @@ fun PlayerSettings(
                         title = { Text(stringResource(R.string.auto_skip_next_on_error)) },
                         description = { Text(stringResource(R.string.auto_skip_next_on_error_desc)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = autoSkipNextOnError,
-                                onCheckedChange = onAutoSkipNextOnErrorChange,
-                                thumbContent = {
-                                    Icon(
-                                        painter = painterResource(
-                                            id = if (autoSkipNextOnError) R.drawable.check else R.drawable.close
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                onCheckedChange = onAutoSkipNextOnErrorChange
                             )
                         },
                         onClick = { onAutoSkipNextOnErrorChange(!autoSkipNextOnError) },
@@ -524,18 +460,9 @@ fun PlayerSettings(
                         icon = painterResource(R.drawable.clear_all),
                         title = { Text(stringResource(R.string.stop_music_on_task_clear)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = stopMusicOnTaskClear,
-                                onCheckedChange = onStopMusicOnTaskClearChange,
-                                thumbContent = {
-                                    Icon(
-                                        painter = painterResource(
-                                            id = if (stopMusicOnTaskClear) R.drawable.check else R.drawable.close
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                onCheckedChange = onStopMusicOnTaskClearChange
                             )
                         },
                         onClick = { onStopMusicOnTaskClearChange(!stopMusicOnTaskClear) },
@@ -545,18 +472,9 @@ fun PlayerSettings(
                         icon = painterResource(R.drawable.volume_off_pause),
                         title = { Text(stringResource(R.string.pause_music_when_media_is_muted)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = pauseOnMute,
-                                onCheckedChange = onPauseOnMuteChange,
-                                thumbContent = {
-                                    Icon(
-                                        painter = painterResource(
-                                            id = if (pauseOnMute) R.drawable.check else R.drawable.close
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                onCheckedChange = onPauseOnMuteChange
                             )
                         },
                         onClick = { onPauseOnMuteChange(!pauseOnMute) },
@@ -566,18 +484,9 @@ fun PlayerSettings(
                         icon = painterResource(R.drawable.bluetooth),
                         title = { Text(stringResource(R.string.resume_on_bluetooth_connect)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = resumeOnBluetoothConnect,
-                                onCheckedChange = onResumeOnBluetoothConnectChange,
-                                thumbContent = {
-                                    Icon(
-                                        painter = painterResource(
-                                            id = if (resumeOnBluetoothConnect) R.drawable.check else R.drawable.close
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                onCheckedChange = onResumeOnBluetoothConnectChange
                             )
                         },
                         onClick = { onResumeOnBluetoothConnectChange(!resumeOnBluetoothConnect) },
@@ -585,7 +494,6 @@ fun PlayerSettings(
                     )
                 )
             )
-            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }

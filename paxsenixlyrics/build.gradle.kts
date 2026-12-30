@@ -33,7 +33,7 @@ dependencies {
     implementation(libs.timber)
     testImplementation(libs.junit)
 
-    implementation(project(":betterlyrics"))
+    implementation(projects.betterlyrics)
 
     coreLibraryDesugaring(libs.desugaring)
 }

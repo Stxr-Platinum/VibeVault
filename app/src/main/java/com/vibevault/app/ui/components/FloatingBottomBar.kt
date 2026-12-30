@@ -6,7 +6,6 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -17,7 +16,6 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -52,7 +50,6 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import com.vibevault.app.constants.DynamicBackgroundKey
 import com.vibevault.app.ui.haptics.Haptic
 import com.vibevault.app.ui.haptics.rememberHaptics
 import com.vibevault.app.ui.immersive.shell.FlatSelectionPill
@@ -68,11 +65,7 @@ import com.vibevault.app.ui.immersive.shell.immersiveGlassSurface
 import com.vibevault.app.ui.immersive.shell.pillPlacement
 import com.vibevault.app.ui.immersive.shell.rememberLiquidGlassActive
 import com.vibevault.app.ui.theme.LocalReduceMotion
-import com.vibevault.app.utils.rememberPreference
 import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.hazeEffect
-import dev.chrisbanes.haze.materials.ExperimentalHazeMaterialsApi
-import dev.chrisbanes.haze.materials.HazeMaterials
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -90,7 +83,6 @@ private val GlassSpring = spring<Float>(dampingRatio = 0.72f, stiffness = 320f)
 private const val STRETCH = 0.16f
 private const val SQUASH = 0.5f
 
-@OptIn(ExperimentalHazeMaterialsApi::class)
 @Composable
 fun FloatingBottomBar(
     tabs: List<BottomTab>,
@@ -100,8 +92,6 @@ fun FloatingBottomBar(
     modifier: Modifier = Modifier,
 ) {
     val pillShape = RoundedCornerShape(percent = 50)
-    val container = MaterialTheme.colorScheme.surface
-    val (dynamicBackground) = rememberPreference(DynamicBackgroundKey, defaultValue = true)
     val glassSpec: AnimationSpec<Float> = GlassSpring
     val liquidGlassActive = rememberLiquidGlassActive()
 
@@ -297,9 +287,7 @@ fun FloatingBottomBar(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(pillShape)
-            .background(Color.Black.copy(alpha = 0.85f))
-            .border(0.5.dp, Color.White.copy(alpha = 0.10f), pillShape)
+            .immersiveGlassSurface(shape = pillShape, state = hazeState)
             .padding(horizontal = PILL_INSET, vertical = PILL_INSET),
     ) {
         if (tabWidthPx > 0f) {

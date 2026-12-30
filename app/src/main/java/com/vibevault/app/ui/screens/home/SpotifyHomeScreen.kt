@@ -8,6 +8,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.snapping.SnapPosition
+import androidx.compose.foundation.gestures.snapping.rememberSnapFlingBehavior
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
@@ -17,12 +19,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -33,8 +35,6 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Favorite
-import androidx.compose.material.icons.outlined.Notifications
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -42,10 +42,10 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.pulltorefresh.PullToRefreshBox
 import androidx.compose.material3.pulltorefresh.rememberPullToRefreshState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -60,6 +60,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,14 +73,20 @@ import com.music.spotify.Spotify
 import com.vibevault.app.R
 import com.vibevault.app.constants.HomeSessionOpenCountKey
 import com.vibevault.app.domain.model.Track
+import com.vibevault.app.ui.components.FloatingFrostedBottomSheet
+import com.vibevault.app.ui.components.LocalBottomBarPadding
+import com.vibevault.app.ui.immersive.shell.LocalImmersiveBackdrop
+import com.vibevault.app.ui.immersive.shell.LocalImmersiveFrostPage
+import com.vibevault.app.ui.immersive.shell.LocalImmersiveHaze
+import com.vibevault.app.ui.immersive.shell.rememberImmersiveBackdrop
+import com.vibevault.app.ui.immersive.shell.rememberImmersiveHazeState
+import com.vibevault.app.ui.obsidian.pressableScale
 import com.vibevault.app.utils.rememberPreference
 import kotlin.random.Random
 import com.vibevault.app.ui.components.ExtensionBlocks
 import com.vibevault.app.ui.components.Hook
-import com.vibevault.app.ui.components.UserAvatar
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.rounded.NotificationsNone
-import androidx.compose.ui.graphics.graphicsLayer
 import com.vibevault.app.ui.immersive.Immersive
 import com.vibevault.app.ui.immersive.shell.ImmersiveBarAction
 import com.vibevault.app.ui.immersive.shell.ImmersiveFloatingHeader
@@ -92,7 +99,6 @@ import com.vibevault.app.ui.immersive.shell.rememberTopBarCollapse
 import com.vibevault.app.ui.viewmodel.AuthViewModel
 import com.vibevault.app.ui.viewmodel.HomeViewModel
 import androidx.compose.ui.res.painterResource
-import androidx.compose.material3.IconButton
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import com.vibevault.app.ui.components.Surface as ExtensionSurface
@@ -114,12 +120,9 @@ private val JoinedEnd = RoundedCornerShape(
 )
 
 /**
- * Pixel-for-pixel replication of `myspoti`'s Classic Spotify HomeScreen:
- * - Sticky top header with profile avatar, What's New bell, and filter pills ("All", "Music",
- *   "Podcasts", "Audiobooks") with sub-chip expansion logic
- * - Responsive Speed Dial / Shortcut grid (48dp rounded-4dp tiles, Liked Songs first, max 8)
- * - Dynamic feed sections & 150dp x 150dp carousels (albums, playlists, circular artists, shows)
- * - ExtensionBlocks(Hook.HOME, Surface.HOME, "{}")
+ * The Spotify home feed: greeting on a glass header (friends, What's New, settings, profile),
+ * filter pills, the shortcut tiles (Liked Songs first, max 8), a hero carousel and the shelves
+ * below it, then the extensions' own blocks.
  */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalFoundationApi::class)
 @Composable
@@ -131,7 +134,8 @@ fun SpotifyHomeScreen(
     onProfileClick: () -> Unit,
     onSettingsClick: () -> Unit,
     viewModel: HomeViewModel = hiltViewModel(),
-    authViewModel: AuthViewModel = hiltViewModel()
+    authViewModel: AuthViewModel = hiltViewModel(),
+    onListenTogetherClick: () -> Unit = {}
 ) {
     val liveFeed by viewModel.spotifyHomeFeed.collectAsStateWithLifecycle()
     val facet by viewModel.spotifyHomeFacet.collectAsStateWithLifecycle()
@@ -163,6 +167,7 @@ fun SpotifyHomeScreen(
     val context = LocalContext.current
 
     var showSpotifyConnectDialog by remember { mutableStateOf(false) }
+    var showWhatsNew by remember { mutableStateOf(false) }
 
     LaunchedEffect(isSpotifyConnected) {
         if (isSpotifyConnected) {
@@ -436,6 +441,24 @@ fun SpotifyHomeScreen(
         }
     }
 
+    if (showWhatsNew) {
+        WhatsNewSheet(
+            sections = remember(liveFeed) { newReleaseSections(liveFeed?.sections.orEmpty()) },
+            onItemClick = { item ->
+                showWhatsNew = false
+                onCardClick(item)
+            },
+            onDismiss = { showWhatsNew = false }
+        )
+    }
+
+    // The header samples this page's own list. The shell's source wraps the whole page, header
+    // included, and glass inside its own source can only fall back to an opaque fill.
+    val pageHaze = rememberImmersiveHazeState()
+    val pageBackdrop = rememberImmersiveBackdrop()
+    val liquidGlass = LocalImmersiveBackdrop.current != null
+    val pageFrost = LocalImmersiveFrostPage.current != null
+
     val bgColor = Immersive.Page
 
     Surface(
@@ -468,14 +491,15 @@ fun SpotifyHomeScreen(
                     }
                 }
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(bgColor)
+            CompositionLocalProvider(
+                LocalImmersiveHaze provides pageHaze,
+                LocalImmersiveBackdrop provides pageBackdrop.takeIf { liquidGlass },
+                LocalImmersiveFrostPage provides pageBackdrop.takeIf { pageFrost },
             ) {
+            Box(modifier = Modifier.fillMaxSize()) {
             LazyColumn(
                 state = listState,
-                contentPadding = PaddingValues(top = immersiveHeaderContentPadding(), bottom = 120.dp),
+                contentPadding = PaddingValues(top = immersiveHeaderContentPadding(), bottom = LocalBottomBarPadding.current + 16.dp),
                 modifier = Modifier
                     .fillMaxSize()
                     .immersiveHazeSource()
@@ -507,16 +531,27 @@ fun SpotifyHomeScreen(
                 }
 
                 items(carousels.size, key = { carouselKeys[it] }) { i ->
-                    HomeFeedSection(
-                        section = carousels[i],
-                        onItemClick = onCardClick
-                    )
+                    val section = carousels[i]
+                    // The lead carousel gets the big cards, unless it is a row of artists.
+                    if (i == 0 && section.items.none { it is Spotify.HomeCard.Artist }) {
+                        HomeHeroSection(section = section, onItemClick = onCardClick)
+                    } else {
+                        HomeFeedSection(section = section, onItemClick = onCardClick)
+                    }
                 }
 
                 item(key = "extension_blocks") {
                     ExtensionBlocks(Hook.HOME, ExtensionSurface.HOME, "{}")
                 }
             }
+
+            // The feed fades out toward the status bar, under the glass header.
+            Box(
+                Modifier
+                    .fillMaxWidth()
+                    .height(immersiveHeaderContentPadding())
+                    .background(Brush.verticalGradient(listOf(bgColor.copy(alpha = 0.85f), Color.Transparent)))
+            )
 
             ImmersiveFloatingHeader(
                 title = greeting,
@@ -526,7 +561,12 @@ fun SpotifyHomeScreen(
                 ImmersiveBarAction(
                     painter = painterResource(R.drawable.group),
                     contentDescription = "Friends",
-                    onClick = onSettingsClick,
+                    onClick = onListenTogetherClick,
+                )
+                ImmersiveBarAction(
+                    icon = Icons.Rounded.NotificationsNone,
+                    contentDescription = "What's New",
+                    onClick = { showWhatsNew = true },
                 )
                 ImmersiveBarAction(
                     icon = Icons.Outlined.Settings,
@@ -540,6 +580,8 @@ fun SpotifyHomeScreen(
                         .clickable(
                             interactionSource = remember { MutableInteractionSource() },
                             indication = null,
+                            onClickLabel = "Open profile",
+                            role = Role.Button,
                             onClick = onProfileClick,
                         ),
                     contentAlignment = Alignment.CenterEnd,
@@ -572,6 +614,7 @@ fun SpotifyHomeScreen(
                 }
             }
             }
+            }
         }
     }
 }
@@ -588,7 +631,7 @@ private fun ImmersiveHomeFacets(
         modifier = Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
-            .padding(horizontal = 16.dp, vertical = 6.dp),
+            .padding(horizontal = Immersive.Gutter, vertical = 6.dp),
     ) {
         val labels = mapOf(
             "music-chip" to "Music",
@@ -685,166 +728,90 @@ private fun withLikedFirst(items: List<Spotify.HomeCard>): List<Spotify.HomeCard
     return (listOf<Spotify.HomeCard>(liked) + items).take(8)
 }
 
-/**
- * Spotify-style top row: profile avatar on the left, What's New bell, vertical separator,
- * and horizontal scrollable filter pills ("All", "Music", "Podcasts", "Audiobooks") with sub-chip expansion.
- */
+private val NewReleaseTitle = Regex("\\b(new|releases?)\\b", RegexOption.IGNORE_CASE)
+
+/** The shelves of the home feed that announce new music ("New releases for you", "What's new"), without podcasts. */
+internal fun newReleaseSections(sections: List<Spotify.HomeSection>): List<Spotify.HomeSection> =
+    sections
+        .filter { NewReleaseTitle.containsMatchIn(it.title) }
+        .map { s -> s.copy(items = s.items.filterNot { it is Spotify.HomeCard.Show }) }
+        .filter { it.items.isNotEmpty() }
+
+// shortcut: lists only what the loaded home feed carries, replace with Spotify's What's New feed once HomeViewModel fetches it
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeHeaderRow(
-    avatarUrl: String?,
-    displayName: String,
-    facet: String,
-    subChipsByParent: Map<String, List<Pair<String, String>>>,
-    onFacet: (String) -> Unit,
-    onProfileClick: () -> Unit,
-    onWhatsNewClick: () -> Unit
+private fun WhatsNewSheet(
+    sections: List<Spotify.HomeSection>,
+    onItemClick: (Spotify.HomeCard) -> Unit,
+    onDismiss: () -> Unit
 ) {
-    Row(
-        verticalAlignment = Alignment.CenterVertically,
-        modifier = Modifier.fillMaxWidth()
-    ) {
-        Box(
-            modifier = Modifier
-                .clickable(
-                    interactionSource = remember { MutableInteractionSource() },
-                    indication = null,
-                    onClick = onProfileClick
-                )
-                .padding(start = 16.dp, end = 10.dp, top = 10.dp, bottom = 10.dp)
-        ) {
-            UserAvatar(
-                avatarUrl = avatarUrl,
-                displayName = displayName,
-                size = 34.dp
-            )
-        }
-
-        WhatsNewBell(onClick = onWhatsNewClick)
-
-        Box(
-            modifier = Modifier
-                .padding(vertical = 10.dp)
-                .size(width = 1.dp, height = 22.dp)
-                .background(Color(0xFF3E3E3E))
+    FloatingFrostedBottomSheet(onDismissRequest = onDismiss) {
+        Text(
+            text = "What's New",
+            color = Immersive.Text,
+            fontSize = 22.sp,
+            fontWeight = FontWeight.Bold,
+            modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 12.dp)
         )
-
-        Row(
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            modifier = Modifier
-                .weight(1f)
-                .horizontalScroll(rememberScrollState())
-                .padding(start = 12.dp, end = 8.dp, top = 10.dp, bottom = 10.dp)
-        ) {
-            val labels = mapOf(
-                "music-chip" to "Music",
-                "podcasts-chip" to "Podcasts",
-                "audiobooks-chip" to "Audiobooks"
+        if (sections.isEmpty()) {
+            Text(
+                text = "No new releases in your home feed right now.",
+                color = Immersive.TextSecondary,
+                fontSize = 14.sp,
+                modifier = Modifier.padding(start = 20.dp, end = 20.dp, bottom = 28.dp)
             )
-            if (facet.isEmpty()) {
-                HomePill("All", selected = true) {}
-                HomePill(labels.getValue("music-chip")) { onFacet("music-chip") }
-                HomePill(labels.getValue("podcasts-chip")) { onFacet("podcasts-chip") }
-                HomePill(labels.getValue("audiobooks-chip")) { onFacet("audiobooks-chip") }
-            } else {
-                val parent = if (facet in subChipsByParent) facet
-                else subChipsByParent.entries.firstOrNull { e -> e.value.any { it.first == facet } }?.key ?: facet
-                val subs = subChipsByParent[parent].orEmpty()
-
-                Box(
-                    contentAlignment = Alignment.Center,
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(Color(0xFF2A2A2A))
-                        .clickable { onFacet("") }
-                        .padding(8.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Close,
-                        contentDescription = "All",
-                        tint = Immersive.Text,
-                        modifier = Modifier.size(18.dp)
+            return@FloatingFrostedBottomSheet
+        }
+        LazyColumn(contentPadding = PaddingValues(bottom = 16.dp)) {
+            sections.forEach { section ->
+                item {
+                    Text(
+                        text = section.title,
+                        color = Immersive.TextSecondary,
+                        fontSize = 14.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp)
                     )
                 }
-
-                Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                    HomePill(
-                        label = labels[parent].orEmpty().ifBlank { parent },
-                        selected = true,
-                        shape = if (subs.isEmpty()) RoundedCornerShape(50) else JoinedStart
-                    ) { onFacet(parent) }
-
-                    subs.forEachIndexed { i, (id, label) ->
-                        val shown = remember(id) { MutableTransitionState(false).apply { targetState = true } }
-                        AnimatedVisibility(
-                            visibleState = shown,
-                            enter = expandHorizontally(expandFrom = Alignment.Start) + fadeIn()
-                        ) {
-                            HomePill(
-                                label = label,
-                                selected = facet == id,
-                                shape = if (i == subs.lastIndex) JoinedEnd else RoundedCornerShape(4.dp)
-                            ) { onFacet(id) }
+                items(section.items.size) { i ->
+                    val item = section.items[i]
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { onItemClick(item) }
+                            .padding(horizontal = 20.dp, vertical = 6.dp)
+                    ) {
+                        AsyncImage(
+                            model = item.imageUrl.takeIf { it.isNotBlank() },
+                            contentDescription = null,
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .size(48.dp)
+                                .clip(if (item is Spotify.HomeCard.Artist) CircleShape else Immersive.CoverSmall)
+                                .background(Immersive.Raised)
+                        )
+                        Column(Modifier.padding(start = 12.dp)) {
+                            Text(
+                                text = item.name,
+                                color = Immersive.Text,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = item.cardSubtitle(),
+                                color = Immersive.TextSecondary,
+                                fontSize = 13.sp,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
                         }
                     }
                 }
             }
         }
-
-        IconButton(onClick = onWhatsNewClick) {
-            Icon(
-                painter = painterResource(R.drawable.group),
-                contentDescription = "Friends",
-                tint = Immersive.Text,
-                modifier = Modifier.size(24.dp)
-            )
-        }
-    }
-}
-
-@Composable
-private fun HomePill(
-    label: String,
-    selected: Boolean = false,
-    shape: Shape = RoundedCornerShape(50),
-    onClick: () -> Unit
-) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .clip(shape)
-            .background(if (selected) Color(0xFF1ED760) else Color(0xFF2A2A2A))
-            .clickable(onClick = onClick)
-            .padding(horizontal = 16.dp, vertical = 8.dp)
-    ) {
-        Text(
-            text = label,
-            color = if (selected) Color.Black else Immersive.Text,
-            fontSize = 14.sp,
-            fontWeight = FontWeight.Bold
-        )
-    }
-}
-
-@Composable
-private fun WhatsNewBell(onClick: () -> Unit) {
-    Box(
-        contentAlignment = Alignment.Center,
-        modifier = Modifier
-            .clickable(
-                interactionSource = remember { MutableInteractionSource() },
-                indication = null,
-                onClick = onClick
-            )
-            .padding(end = 10.dp, top = 10.dp, bottom = 10.dp)
-            .size(34.dp)
-    ) {
-        Icon(
-            imageVector = Icons.Outlined.Notifications,
-            contentDescription = "What's New",
-            tint = Immersive.Text,
-            modifier = Modifier.size(24.dp)
-        )
     }
 }
 
@@ -855,10 +822,9 @@ private fun HomeShortcutGrid(
 ) {
     BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
         val cols = (maxWidth / 280.dp).toInt().coerceAtLeast(2)
-        val cardShape = RoundedCornerShape(8.dp)
         Column(
             modifier = Modifier
-                .padding(horizontal = 16.dp)
+                .padding(horizontal = Immersive.Gutter)
                 .padding(bottom = 16.dp, top = 4.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
@@ -873,17 +839,17 @@ private fun HomeShortcutGrid(
                             modifier = Modifier
                                 .weight(1f)
                                 .height(56.dp)
-                                .clip(cardShape)
-                                .background(Color(0xFF2A2A2A))
+                                .pressableScale(hapticsEnabled = false)
+                                .clip(Immersive.CoverMedium)
+                                .background(Immersive.Raised)
                                 .clickable { onItemClick(item) }
                         ) {
-                            val imageShape = RoundedCornerShape(topStart = 8.dp, bottomStart = 8.dp, topEnd = 0.dp, bottomEnd = 0.dp)
                             if (item is Spotify.HomeCard.Playlist && item.id == LIKED_SONGS_SHORTCUT_ID) {
                                 Box(
                                     contentAlignment = Alignment.Center,
                                     modifier = Modifier
                                         .size(56.dp)
-                                        .clip(imageShape)
+                                        .clip(Immersive.CoverMedium)
                                         .background(
                                             Brush.linearGradient(
                                                 colors = listOf(
@@ -903,12 +869,12 @@ private fun HomeShortcutGrid(
                             } else {
                                 AsyncImage(
                                     model = item.imageUrl.takeIf { it.isNotBlank() },
-                                    contentDescription = item.name,
+                                    contentDescription = null,
                                     contentScale = ContentScale.Crop,
                                     modifier = Modifier
                                         .size(56.dp)
-                                        .clip(imageShape)
-                                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                                        .clip(Immersive.CoverMedium)
+                                        .background(Immersive.Raised)
                                 )
                             }
                             Text(
@@ -942,23 +908,104 @@ private fun uniqueKeys(raw: List<String>): List<String> {
 }
 
 @Composable
-private fun HomeFeedSection(
-    section: Spotify.HomeSection,
-    onItemClick: (Spotify.HomeCard) -> Unit
-) {
+private fun HomeSectionTitle(title: String) {
     Text(
-        text = section.title,
-        color = MaterialTheme.colorScheme.onBackground,
+        text = title,
+        color = Immersive.Text,
         fontSize = 21.sp,
         fontWeight = FontWeight.Bold,
         maxLines = 2,
         overflow = TextOverflow.Ellipsis,
-        modifier = Modifier.padding(16.dp, 20.dp, 16.dp, 4.dp)
+        modifier = Modifier.padding(start = Immersive.Gutter, end = Immersive.Gutter, top = 20.dp, bottom = 8.dp)
     )
+}
+
+private fun Spotify.HomeCard.cardSubtitle(): String = when (this) {
+    is Spotify.HomeCard.Album -> subtitle
+    is Spotify.HomeCard.Playlist -> subtitle
+    is Spotify.HomeCard.Artist -> "Artist"
+    is Spotify.HomeCard.Show -> subtitle
+}
+
+/** The lead carousel: big artwork cards with the caption over a scrim, the next one peeking in. */
+@Composable
+private fun HomeHeroSection(
+    section: Spotify.HomeSection,
+    onItemClick: (Spotify.HomeCard) -> Unit
+) {
+    Column {
+        HomeSectionTitle(section.title)
+        val keys = remember(section) { uniqueKeys(section.items.map { it.name + "|" + it.imageUrl }) }
+        BoxWithConstraints {
+            val cardWidth = minOf(maxWidth * 0.70f, 320.dp)
+            val rowState = rememberLazyListState()
+            LazyRow(
+                state = rowState,
+                flingBehavior = rememberSnapFlingBehavior(rowState, SnapPosition.Start),
+                contentPadding = PaddingValues(horizontal = Immersive.Gutter),
+                horizontalArrangement = Arrangement.spacedBy(14.dp),
+            ) {
+                items(section.items.size, key = { keys[it] }) { i ->
+                    val item = section.items[i]
+                    HomeHeroCard(item, Modifier.width(cardWidth)) { onItemClick(item) }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun HomeHeroCard(item: Spotify.HomeCard, modifier: Modifier, onClick: () -> Unit) {
+    Box(
+        modifier = modifier
+            .aspectRatio(0.92f)
+            .pressableScale(hapticsEnabled = false)
+            .clip(Immersive.Card)
+            .background(Immersive.Raised)
+            .clickable(onClick = onClick)
+    ) {
+        AsyncImage(
+            model = item.imageUrl.takeIf { it.isNotBlank() },
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier.fillMaxSize()
+        )
+        Column(
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .fillMaxWidth()
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(alpha = 0.78f))))
+                .padding(start = 16.dp, end = 16.dp, top = 34.dp, bottom = 14.dp)
+        ) {
+            Text(
+                text = item.name,
+                color = Immersive.Text,
+                fontSize = 17.sp,
+                fontWeight = FontWeight.Bold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = item.cardSubtitle(),
+                color = Color.White.copy(alpha = 0.78f),
+                fontSize = 13.sp,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+private fun HomeFeedSection(
+    section: Spotify.HomeSection,
+    onItemClick: (Spotify.HomeCard) -> Unit
+) {
+    HomeSectionTitle(section.title)
     val keys = remember(section) { uniqueKeys(section.items.map { it.name + "|" + it.imageUrl }) }
     LazyRow(
-        contentPadding = PaddingValues(horizontal = 16.dp),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        contentPadding = PaddingValues(horizontal = Immersive.Gutter),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         items(section.items.size, key = { keys[it] }) { i ->
             HomeFeedCard(section.items[i]) { onItemClick(section.items[i]) }
@@ -972,44 +1019,26 @@ private fun HomeFeedCard(
     onClick: () -> Unit
 ) {
     val isArtist = item is Spotify.HomeCard.Artist
-    val subtitle = when (item) {
-        is Spotify.HomeCard.Album -> item.subtitle
-        is Spotify.HomeCard.Playlist -> item.subtitle
-        is Spotify.HomeCard.Artist -> "Artist"
-        is Spotify.HomeCard.Show -> item.subtitle
-    }
     Column(
         horizontalAlignment = if (isArtist) Alignment.CenterHorizontally else Alignment.Start,
         modifier = Modifier
             .width(150.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .clickable { onClick() }
+            .pressableScale(hapticsEnabled = false)
+            .clickable(interactionSource = null, indication = null, onClick = onClick)
     ) {
-        Box {
-            AsyncImage(
-                model = item.imageUrl.takeIf { it.isNotBlank() },
-                contentDescription = item.name,
-                contentScale = ContentScale.Crop,
-                modifier = Modifier
-                    .size(150.dp)
-                    .clip(if (isArtist) CircleShape else RoundedCornerShape(8.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-            )
-            if (item is Spotify.HomeCard.Show && !item.isEpisode) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp)
-                        .size(10.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(6.dp))
+        AsyncImage(
+            model = item.imageUrl.takeIf { it.isNotBlank() },
+            contentDescription = null,
+            contentScale = ContentScale.Crop,
+            modifier = Modifier
+                .size(150.dp)
+                .clip(if (isArtist) CircleShape else Immersive.CoverMedium)
+                .background(Immersive.Raised)
+        )
+        Spacer(modifier = Modifier.height(8.dp))
         Text(
             text = item.name,
-            color = MaterialTheme.colorScheme.onBackground,
+            color = Immersive.Text,
             fontSize = 13.sp,
             fontWeight = FontWeight.SemiBold,
             maxLines = 1,
@@ -1018,8 +1047,8 @@ private fun HomeFeedCard(
             modifier = Modifier.fillMaxWidth()
         )
         Text(
-            text = subtitle,
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            text = item.cardSubtitle(),
+            color = Immersive.TextSecondary,
             fontSize = 11.sp,
             lineHeight = 14.sp,
             minLines = 2,

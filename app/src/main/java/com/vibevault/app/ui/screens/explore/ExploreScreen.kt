@@ -45,6 +45,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import com.vibevault.app.ui.components.FrostedTopBar
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.TopFadeBlur
 import com.vibevault.app.ui.components.topBarHeight
 import dev.chrisbanes.haze.HazeState
@@ -337,7 +338,7 @@ fun ExploreScreen(
                     start = 0.dp,
                     end = 0.dp,
                     top = topBarHeight() + 8.dp,
-                    bottom = 150.dp
+                    bottom = LocalBottomBarPadding.current + 16.dp
                 )
             ) {
                 // Main "Explore" heading exactly matching BitChord

@@ -5,8 +5,14 @@ import com.vibevault.app.core.session.SessionManager
 import com.vibevault.app.data.local.dao.*
 import com.vibevault.app.data.local.entity.*
 import com.vibevault.app.data.mapper.*
+import com.music.spotify.models.SpotifyArtistOverview
 import com.vibevault.app.data.remote.api.SpotifyApiService
+import com.vibevault.app.data.remote.api.toDto
 import com.vibevault.app.data.remote.dto.*
+import com.vibevault.app.data.spotify.MyspotiRuntime
+import com.vibevault.app.data.spotify.isSpotifyId
+import com.vibevault.app.data.spotify.mergeSearchResultsForSpotify
+import com.vibevault.app.data.spotify.sameSongAs
 import com.vibevault.app.data.sync.SyncScheduler
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.domain.repository.MusicRepository
@@ -16,7 +22,9 @@ import com.vibevault.app.data.stats.ListeningStats
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.*
@@ -47,7 +55,8 @@ class MusicRepositoryImpl @Inject constructor(
     private val postgrest: Postgrest,
     private val spotifyApi: SpotifyApiService,
     private val syncScheduler: SyncScheduler,
-    private val sessionManager: SessionManager
+    private val sessionManager: SessionManager,
+    private val spotifyRuntime: MyspotiRuntime
 ) : MusicRepository {
 
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -128,6 +137,47 @@ class MusicRepositoryImpl @Inject constructor(
 
     override fun getLogs(): Flow<List<LogEntity>> = logDao.getRecentLogs()
 
+    // ── Spotify catalogue: the only source outside a direct search while Spotify is connected ──
+
+    private val spotifyConnected: Boolean get() = sessionManager.isSpotifyConnected.value
+
+    private suspend fun List<SpotifyTrackDto>.toTracks(): List<Track> {
+        val likedIds = likedSongDao.getLikedSongIds().toSet()
+        return mapNotNull { dto ->
+            val id = dto.id?.takeIf(::isSpotifyId) ?: return@mapNotNull null
+            Track(
+                id = id,
+                title = dto.name,
+                artist = dto.artists.joinToString(", ") { it.name }.ifBlank { "Unknown" },
+                album = dto.album?.name.orEmpty(),
+                albumImageUrl = dto.album?.images?.maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }?.url.orEmpty(),
+                durationMs = dto.durationMs,
+                isLiked = id in likedIds,
+                source = "spotify"
+            )
+        }
+    }
+
+    private suspend fun spotifySearch(query: String): List<Track> =
+        spotifyApi.searchTracks(query).getOrNull()?.tracks?.items.orEmpty().toTracks()
+
+    /** For anything the app picks by itself: Spotify's answer and nothing else while it is connected. */
+    private suspend fun catalogueSearch(query: String): Result<List<Track>> =
+        if (spotifyConnected) Result.success(spotifySearch(query)) else searchOnline(query)
+
+    private suspend fun spotifyArtist(nameOrId: String): SpotifyArtistOverview? {
+        val id = if (isSpotifyId(nameOrId)) nameOrId else {
+            val found = spotifyApi.searchArtists(nameOrId).getOrNull().orEmpty()
+            (found.firstOrNull { it.name.equals(nameOrId, ignoreCase = true) } ?: found.firstOrNull())?.id ?: return null
+        }
+        return spotifyApi.artistOverview(id).getOrNull()
+    }
+
+    /** Emits again when Spotify is connected or disconnected. */
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun <T> bySource(spotify: suspend () -> T, other: Flow<T>): Flow<T> =
+        sessionManager.isSpotifyConnected.flatMapLatest { connected -> if (connected) flow { emit(spotify()) } else other }
+
     override fun getDevices(): Flow<List<DeviceEntity>> = deviceDao.getAllDevices()
 
     override fun searchTracks(query: String): Flow<List<Track>> = flow {
@@ -137,28 +187,9 @@ class MusicRepositoryImpl @Inject constructor(
         emit(localDomain)
 
         // 2. Fetch from Spotify and emit
-        if (query.length >= 2) {
-            spotifyApi.searchTracks(query).onSuccess { response ->
-                val likedIds = likedSongDao.getLikedSongIds().toSet()
-                val remoteTracks = response.tracks?.items?.mapNotNull { dto ->
-                    val id = dto.id ?: return@mapNotNull null
-                    Track(
-                        id = id,
-                        title = dto.name,
-                        artist = dto.artists.firstOrNull()?.name ?: "Unknown",
-                        album = dto.album?.name ?: "Unknown",
-                        albumImageUrl = dto.album?.images?.firstOrNull()?.url ?: "",
-                        audioUrl = dto.previewUrl,
-                        durationMs = dto.durationMs,
-                        isLiked = likedIds.contains(dto.id),
-                        source = "spotify"
-                    )
-                } ?: emptyList()
-                
-                // Combine and emit (preferring local if exists)
-                val combined = (localDomain + remoteTracks).distinctBy { it.id }
-                emit(combined)
-            }
+        if (query.length >= 2 && spotifyConnected) {
+            val remoteTracks = spotifySearch(query)
+            if (remoteTracks.isNotEmpty()) emit(mergeSearchResultsForSpotify(remoteTracks, localDomain, connected = true))
         }
     }
 
@@ -167,6 +198,10 @@ class MusicRepositoryImpl @Inject constructor(
             try {
                 val searchQuery = query.trim()
                 if (searchQuery.isEmpty()) return@withContext Result.success(emptyList())
+                if (spotifyConnected) {
+                    val found = spotifySearch(searchQuery)
+                    if (found.isNotEmpty()) return@withContext Result.success(found)
+                }
 
                 Log.d("SearchDebug", "Searching iTunes for: $searchQuery")
                 val url = java.net.URL("https://itunes.apple.com/search?term=${java.net.URLEncoder.encode(searchQuery, "UTF-8")}&entity=song&limit=25")
@@ -220,12 +255,27 @@ class MusicRepositoryImpl @Inject constructor(
     }
 
     override suspend fun getArtistTopSongs(artistName: String): Result<List<Track>> {
+        if (spotifyConnected) {
+            return Result.success(spotifyArtist(artistName)?.topTracks?.map { it.toDto() }.orEmpty().toTracks())
+        }
         return searchOnline(artistName).map { tracks -> 
             tracks.filter { it.artist.contains(artistName, ignoreCase = true) }.take(10) 
         }
     }
 
     override suspend fun getArtistLatestAlbums(artistName: String): Result<List<com.vibevault.app.domain.model.Album>> {
+        if (spotifyConnected) {
+            val overview = spotifyArtist(artistName)
+            return Result.success(overview?.albums.orEmpty().map { album ->
+                com.vibevault.app.domain.model.Album(
+                    id = "album:${album.name}::${overview?.artist?.name.orEmpty()}",
+                    title = album.name,
+                    artist = album.artists.joinToString(", ") { it.name }.ifBlank { overview?.artist?.name.orEmpty() },
+                    coverUrl = album.images.maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }?.url.orEmpty(),
+                    releaseDate = album.releaseDate.orEmpty().take(4)
+                )
+            })
+        }
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 val encodedQuery = java.net.URLEncoder.encode(artistName, "UTF-8")
@@ -303,7 +353,7 @@ class MusicRepositoryImpl @Inject constructor(
         }
 
         if (discoveryTracks.isEmpty()) {
-            val trendingResult = searchOnline("trending hits").getOrNull()
+            val trendingResult = catalogueSearch("trending hits").getOrNull()
             if (!trendingResult.isNullOrEmpty()) {
                 discoveryTracks = trendingResult.take(15)
                 Log.d("SpotifyDebug", "MusicRepo: Found ${discoveryTracks.size} discovery tracks from trending search")
@@ -327,6 +377,12 @@ class MusicRepositoryImpl @Inject constructor(
     override suspend fun getSimilarTracks(track: Track): Result<List<Track>> {
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             val trackId = track.id
+            if (spotifyConnected) {
+                // A song from elsewhere starts the radio of its Spotify version.
+                val seed = if (isSpotifyId(trackId)) trackId
+                else spotifySearch("${track.title} ${track.artist}").firstOrNull { it.sameSongAs(track) }?.id
+                return@withContext spotifyApi.getRecommendations(seed).map { songs -> songs.toTracks().filter { it.id != trackId } }
+            }
             val likedIds = likedSongDao.getLikedSongIds().toSet()
 
             // 0. Primary: YouTube Related Endpoint (Matching vivi-music's acoustic & style similarity algorithm)
@@ -389,6 +445,7 @@ class MusicRepositoryImpl @Inject constructor(
         if (current != null) {
             val newState = !current.isDeleted
             likedSongDao.insertLikedSong(current.copy(isDeleted = newState, isSynced = false, clientTimestamp = System.currentTimeMillis()))
+            spotifyRuntime.syncLikeTrack(trackId, liked = !newState)
         } else {
             val history = historyDao.getHistoryForTrack(trackId)
             if (history != null) {
@@ -405,6 +462,7 @@ class MusicRepositoryImpl @Inject constructor(
                     clientTimestamp = System.currentTimeMillis()
                 )
                 likedSongDao.insertLikedSong(entity)
+                spotifyRuntime.syncLikeTrack(trackId, liked = true)
             }
         }
         try {
@@ -424,6 +482,8 @@ class MusicRepositoryImpl @Inject constructor(
         if (current != null) {
             val newState = !current.isDeleted
             likedSongDao.insertLikedSong(current.copy(isDeleted = newState, isSynced = false, clientTimestamp = System.currentTimeMillis()))
+            // The liked row can be the same song from another platform.
+            listOf(track.id, current.id).firstOrNull(::isSpotifyId)?.let { spotifyRuntime.syncLikeTrack(it, liked = !newState) }
         } else {
             val entity = LikedSongEntity(
                 id = track.id,
@@ -438,6 +498,7 @@ class MusicRepositoryImpl @Inject constructor(
                 clientTimestamp = System.currentTimeMillis()
             )
             likedSongDao.insertLikedSong(entity)
+            spotifyRuntime.syncLikeTrack(track.id, liked = true)
         }
         try {
             syncScheduler.syncNow()
@@ -670,11 +731,39 @@ class MusicRepositoryImpl @Inject constructor(
                     val remoteJob = async { runCatching { syncFromRemote() } }
                     val spotifyJob = async { runCatching { backgroundSyncSpotifyPlaylists() } }
                     remoteJob.await()
+                    // After Supabase's rows, so that a like only waiting to be sent is known here.
+                    runCatching { importSpotifyLikes() }.onFailure { Log.w("MusicRepo", "Liked Songs import failed", it) }
                     spotifyJob.await()
                 }
             }
             coldBootSyncCompleted.set(true)
         }
+    }
+
+    /**
+     * Songs liked in Spotify become liked here. The first time for an account the whole list is read,
+     * later only down to the first page without news.
+     * shortcut: a song un-liked in Spotify's own app stays liked here, compare the whole list when that matters.
+     */
+    private suspend fun importSpotifyLikes() {
+        if (!spotifyConnected) return
+        val doneKey = "spotify_likes_imported_${sessionManager.activeSpotifyAccountId.orEmpty()}"
+        val waiting = spotifyRuntime.pendingLikeChanges()
+        val now = System.currentTimeMillis()
+        var offset = 0
+        while (true) {
+            val songs = spotifyApi.getLikedSongs(offset).getOrThrow().toTracks()
+            val missing = songs.filter { it.id !in waiting && !likedSongDao.isLiked(it.id) }
+            missing.forEachIndexed { index, track ->
+                // Spotify lists the newest first; keep that order here.
+                val likedAt = now - offset - index
+                likedSongDao.insertLikedSong(track.toLikedEntity().copy(createdAt = likedAt, clientTimestamp = likedAt))
+            }
+            offset += 50
+            if (songs.isEmpty() || (missing.isEmpty() && prefs.getBoolean(doneKey, false))) break
+        }
+        prefs.edit().putBoolean(doneKey, true).apply()
+        syncScheduler.syncNow()
     }
 
     override suspend fun onSpotifyDisconnected() {
@@ -841,44 +930,87 @@ class MusicRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun addTrackToPlaylist(playlistId: String, trackId: String) {
-        // Fetch track metadata from Spotify if not known
-        spotifyApi.getTrack(trackId).onSuccess { dto ->
-            val ref = PlaylistTrackCrossRef(
-                playlistId = playlistId,
-                trackId = trackId,
-                title = dto.name,
-                artist = dto.artists.firstOrNull()?.name ?: "Unknown",
-                album = dto.album?.name ?: "Unknown",
-                albumImageUrl = dto.album?.images?.firstOrNull()?.url ?: "",
-                durationMs = dto.durationMs,
-                isSynced = false,
-                isDeleted = false,
-                clientTimestamp = System.currentTimeMillis()
-            )
-            playlistDao.addTrackToPlaylist(ref)
-            syncScheduler.syncNow()
+    /** The song's data from wherever it is known: Spotify, a liked or played row, or YouTube. */
+    private suspend fun trackMetadata(trackId: String): Track? {
+        if (isSpotifyId(trackId) && spotifyConnected) {
+            spotifyApi.getTrack(trackId).getOrNull()?.let { return listOf(it).toTracks().firstOrNull() }
         }
+        likedSongDao.getLikedSong(trackId)?.let { return it.toDomain() }
+        historyDao.getHistoryForTrack(trackId)?.let {
+            return Track(id = trackId, title = it.title, artist = it.artist, album = it.album, albumImageUrl = it.albumImageUrl, durationMs = 0L)
+        }
+        return if (isSpotifyId(trackId)) null else resolveTrackLinks(trackId).getOrNull()?.takeIf { it.id == trackId }
+    }
+
+    override suspend fun addTrackToPlaylist(playlistId: String, trackId: String) {
+        val track = trackMetadata(trackId) ?: return
+        if (isSpotifyId(playlistId)) {
+            if (!spotifyConnected || !isSpotifyId(trackId)) return
+            val tracks = getSpotifyPlaylistTracksFromCache(playlistId)
+            if (tracks.isNotEmpty()) saveSpotifyPlaylistTracksToCache(playlistId, (tracks + track).distinctBy { it.id })
+            spotifyRuntime.syncAddTrackToPlaylist(playlistId, trackId)
+        } else {
+            playlistDao.addTrackToPlaylist(
+                PlaylistTrackCrossRef(
+                    playlistId = playlistId,
+                    trackId = trackId,
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album,
+                    albumImageUrl = track.albumImageUrl,
+                    durationMs = track.durationMs,
+                    isSynced = false,
+                    isDeleted = false,
+                    clientTimestamp = System.currentTimeMillis()
+                )
+            )
+        }
+        syncScheduler.syncNow()
     }
 
     override suspend fun isTrackInPlaylist(playlistId: String, trackId: String): Boolean {
+        if (isSpotifyId(playlistId)) return getSpotifyPlaylistTracksFromCache(playlistId).any { it.id == trackId }
         val crossRef = playlistDao.getCrossRef(playlistId, trackId)
         return crossRef != null && !crossRef.isDeleted
     }
 
     override suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        if (isSpotifyId(playlistId)) {
+            if (!spotifyConnected) return
+            saveSpotifyPlaylistTracksToCache(playlistId, getSpotifyPlaylistTracksFromCache(playlistId).filter { it.id != trackId })
+            spotifyRuntime.syncRemoveTrackFromPlaylist(playlistId, trackId)
+            syncScheduler.syncNow()
+            return
+        }
         val ref = playlistDao.getCrossRef(playlistId, trackId) ?: return
         playlistDao.addTrackToPlaylist(ref.copy(isDeleted = true, isSynced = false, clientTimestamp = System.currentTimeMillis()))
         syncScheduler.syncNow()
     }
-    override fun getSpotifyRecentlyPlayed(): Flow<List<Track>> = flow { emit(emptyList()) }
+
+    override fun getSpotifyRecentlyPlayed(): Flow<List<Track>> =
+        bySource({ spotifyApi.getRecentlyPlayed().getOrNull().orEmpty().toTracks() }, flowOf(emptyList()))
 
     @Volatile
     private var cachedFeaturedPlaylists: List<Playlist>? = null
     @Volatile
     private var cachedFeaturedTimestamp: Long = 0L
 
-    override fun getFeaturedPlaylists(): Flow<List<Playlist>> = flow {
+    override fun getFeaturedPlaylists(): Flow<List<Playlist>> = bySource(
+        spotify = {
+            spotifyApi.getFeaturedPlaylists().getOrNull().orEmpty().map { dto ->
+                Playlist(
+                    id = dto.id,
+                    title = dto.name,
+                    description = dto.description,
+                    coverUrl = dto.images.firstOrNull()?.url,
+                    ownerName = dto.owner?.displayName
+                )
+            }
+        },
+        other = youTubeFeaturedPlaylists()
+    )
+
+    private fun youTubeFeaturedPlaylists(): Flow<List<Playlist>> = flow {
         val now = System.currentTimeMillis()
         val cacheTtlMs = 60 * 60 * 1000L // 1 hour TTL
         
@@ -977,9 +1109,26 @@ class MusicRepositoryImpl @Inject constructor(
         }
     }
 
-    override fun getNewReleases(): Flow<List<Track>> = flow { emit(emptyList()) }
+    /** The first song of each of the newest albums by followed artists. */
+    override fun getNewReleases(): Flow<List<Track>> = bySource(
+        spotify = {
+            val albums = spotifyApi.getNewReleases().getOrNull().orEmpty().distinctBy { it.id }.take(12)
+            coroutineScope {
+                albums.map { album -> async { spotifyApi.getAlbumTracks(album.id).getOrNull()?.firstOrNull() } }.awaitAll()
+            }.filterNotNull().toTracks()
+        },
+        other = flowOf(emptyList())
+    )
 
-    override fun getTopArtists(): Flow<List<Artist>> = flow { emit(emptyList()) }
+    override fun getTopArtists(): Flow<List<Artist>> = bySource(
+        spotify = {
+            spotifyApi.getTopArtists().getOrNull().orEmpty().map { artist ->
+                // By name: that is how the artist screen is opened everywhere.
+                Artist(id = artist.name, name = artist.name, imageUrl = artist.images.firstOrNull()?.url)
+            }
+        },
+        other = flowOf(emptyList())
+    )
 
     private val gson = com.google.gson.Gson()
     private val prefs get() = sessionManager.prefs
@@ -1082,9 +1231,14 @@ class MusicRepositoryImpl @Inject constructor(
         tracks: List<Track>,
         source: String
     ) {
+        // An empty remote answer is usually a failed fetch, so it must not wipe tracks that are already cached
+        val keptTracks = if (tracks.isEmpty()) cachedPlaylistDao.getPlaylistTracks(playlistId) else emptyList()
         if (meta != null) {
-            cachedPlaylistDao.upsertPlaylistMetaIfChanged(meta)
+            cachedPlaylistDao.upsertPlaylistMetaIfChanged(
+                if (keptTracks.isEmpty()) meta else meta.copy(trackCount = keptTracks.size)
+            )
         }
+        if (keptTracks.isNotEmpty()) return
         val entities = tracks.mapIndexed { idx, track ->
             CachedPlaylistTrackEntity(
                 playlistId = playlistId,
@@ -1144,13 +1298,13 @@ class MusicRepositoryImpl @Inject constructor(
                 if (albumName.isBlank()) return@withContext
 
                 val query = if (artistName.isNotEmpty()) "$albumName $artistName" else albumName
-                var filtered = searchOnline(query).getOrNull().orEmpty().filter {
+                var filtered = catalogueSearch(query).getOrNull().orEmpty().filter {
                     (it.album.contains(albumName, ignoreCase = true) || albumName.contains(it.album, ignoreCase = true)) &&
                         (artistName.isEmpty() || it.artist.contains(artistName, ignoreCase = true) || artistName.contains(it.artist, ignoreCase = true))
                 }.distinctBy { it.title.trim().lowercase() }
 
                 if (filtered.isEmpty() && artistName.isNotEmpty()) {
-                    filtered = searchOnline(albumName).getOrNull().orEmpty().filter {
+                    filtered = catalogueSearch(albumName).getOrNull().orEmpty().filter {
                         it.album.contains(albumName, ignoreCase = true) || albumName.contains(it.album, ignoreCase = true)
                     }.distinctBy { it.title.trim().lowercase() }
                 }
@@ -1313,7 +1467,7 @@ class MusicRepositoryImpl @Inject constructor(
             }
         }
 
-        if (tracks.isEmpty()) {
+        if (tracks.isEmpty() && !(spotifyConnected && isSpotifyId(playlistId))) {
             try {
                 val ytPlaylist = com.music.innertube.YouTube.playlist(playlistId).getOrNull()
                 if (ytPlaylist != null && ytPlaylist.songs.isNotEmpty()) {
@@ -1355,14 +1509,29 @@ class MusicRepositoryImpl @Inject constructor(
         }
     }
 
-    override fun getBrowseCategories(): Flow<List<Category>> = flow { emit(emptyList()) }
+    override fun getBrowseCategories(): Flow<List<Category>> = bySource(
+        spotify = { spotifyApi.getBrowseCategories().getOrNull().orEmpty().map { Category(it.id, it.name, it.imageUrl) } },
+        other = flowOf(emptyList())
+    )
 
     companion object {
         @Volatile
         var activeSearchInstance = "https://us-west.monochrome.tf"
+
+        /** Spotify's own "Top 50 - Global" playlist. */
+        private const val GLOBAL_TOP_50 = "37i9dQZEVXbMDoHDwVN2tF"
     }
 
     override suspend fun searchSpotifyAll(query: String): Result<SpotifySearchResult> {
+        if (spotifyConnected) {
+            val artists = spotifyApi.searchArtists(query).getOrNull().orEmpty()
+            return Result.success(
+                SpotifySearchResult(
+                    tracks = spotifySearch(query),
+                    artists = artists.map { Artist(id = it.name, name = it.name, imageUrl = it.images.firstOrNull()?.url) }
+                )
+            )
+        }
         return kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
             try {
                 var searchQuery = query
@@ -1441,6 +1610,11 @@ class MusicRepositoryImpl @Inject constructor(
     }
 
     override fun getGlobalTop50(): Flow<List<Track>> = flow {
+        if (spotifyConnected) {
+            val chart = spotifyApi.getPlaylistTracks(GLOBAL_TOP_50).getOrNull().orEmpty().mapNotNull { it.track }.toTracks()
+            emit(chart.ifEmpty { spotifySearch("top hits") })
+            return@flow
+        }
         searchSpotifyAll("billboard hot 100").onSuccess { result ->
             emit(result.tracks)
         }.onFailure { 
@@ -1797,8 +1971,26 @@ class MusicRepositoryImpl @Inject constructor(
         Pair(freshPlaylist, freshTracks)
     }
 
+    private suspend fun spotifyAlbum(title: String, artist: String): com.vibevault.app.domain.model.AlbumDetails? {
+        val album = spotifyApi.searchTracks("$title $artist").getOrNull()?.tracks?.items.orEmpty()
+            .mapNotNull { it.album }.firstOrNull { it.name.equals(title, ignoreCase = true) } ?: return null
+        val tracks = spotifyApi.getAlbumTracks(album.id).getOrNull().orEmpty().toTracks()
+        if (tracks.isEmpty()) return null
+        return com.vibevault.app.domain.model.AlbumDetails(
+            id = "album:$title::$artist",
+            title = album.name,
+            artist = artist.ifBlank { tracks.first().artist },
+            coverUrl = tracks.first().albumImageUrl,
+            durationMs = tracks.sumOf { it.durationMs },
+            tracks = tracks
+        )
+    }
+
     override suspend fun getAlbumDetails(albumId: String): Result<com.vibevault.app.domain.model.AlbumDetails> = runCatching {
         val cleanId = albumId.removePrefix("album:")
+        if (spotifyConnected && "::" in cleanId) {
+            spotifyAlbum(cleanId.substringBefore("::").trim(), cleanId.substringAfter("::").trim())?.let { return@runCatching it }
+        }
         val targetBrowseId = if (cleanId.startsWith("MPREb_") || cleanId.startsWith("OLAK5uy_")) {
             cleanId
         } else {
@@ -1869,6 +2061,8 @@ class MusicRepositoryImpl @Inject constructor(
 
     override suspend fun resolveTrackLinks(trackId: String): Result<Track> = withContext(Dispatchers.IO) {
         runCatching {
+            // YouTube knows no Spotify ids: it would answer with some other song.
+            if (isSpotifyId(trackId)) return@runCatching listOf(spotifyApi.getTrack(trackId).getOrThrow()).toTracks().first()
             val watchEndpoint = com.music.innertube.models.WatchEndpoint(videoId = trackId)
             val nextResult = com.music.innertube.YouTube.next(watchEndpoint).getOrThrow()
             val song = nextResult.items.firstOrNull { it.id == trackId }

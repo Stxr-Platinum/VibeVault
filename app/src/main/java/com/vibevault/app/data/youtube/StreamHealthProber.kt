@@ -2,9 +2,15 @@ package com.vibevault.app.data.youtube
 
 import com.music.innertube.YouTube
 import com.vibevault.app.network.StreamNetwork
+import kotlinx.coroutines.suspendCancellableCoroutine
+import okhttp3.Call
+import okhttp3.Callback
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.Request
+import okhttp3.Response
 import timber.log.Timber
+import java.io.IOException
+import kotlin.coroutines.resume
 
 /**
  * Modeled after Obsidian-Music's StreamHealthProber:
@@ -15,7 +21,7 @@ object StreamHealthProber {
 
     private const val TAG = "StreamProber"
     private const val AUTH_BOUNDARY_BYTES = 1024L * 1024L
-    private const val PROBE_READ_BYTES = 16L * 1024L
+    private const val PROBE_READ_BYTES = 4L * 1024L
     private val REFUSAL_STATUSES = setOf(401, 403, 404, 410)
     private const val WEB_MAX_RANGE_BYTES = 10L * 1024L * 1024L
 
@@ -37,7 +43,8 @@ object StreamHealthProber {
         }
     }
 
-    fun probe(
+    /** Cancelling the caller aborts the HTTP call. */
+    suspend fun probe(
         url: String,
         headers: Map<String, String> = emptyMap(),
         isHls: Boolean = false,
@@ -48,8 +55,9 @@ object StreamHealthProber {
 
         val reqBuilder = Request.Builder().url(parsed)
         headers.forEach { (k, v) -> reqBuilder.header(k, v) }
-        YouTube.cookie?.takeIf { it.isNotBlank() && !headers.containsKey("Cookie") }?.let { cookie ->
-            reqBuilder.header("Cookie", cookie)
+        // Only web clients carry browser cookies; on a native client they get the request distrusted.
+        if (headers.containsKey("Origin") && !headers.containsKey("Cookie")) {
+            YouTube.cookie?.takeIf { it.isNotBlank() }?.let { reqBuilder.header("Cookie", it) }
         }
 
         val clen = parsed.queryParameter("clen")?.toLongOrNull()
@@ -71,8 +79,26 @@ object StreamHealthProber {
             reqBuilder.header("Range", rangeHeader)
         }
 
+        val call = StreamNetwork.probeClient.newCall(reqBuilder.build())
+        return suspendCancellableCoroutine { continuation ->
+            continuation.invokeOnCancellation { call.cancel() }
+            call.enqueue(object : Callback {
+                override fun onFailure(call: Call, e: IOException) {
+                    Timber.tag(TAG).w("Probe exception for host=${parsed.host}: ${e.message}")
+                    continuation.resume(Verdict.UNREACHABLE)
+                }
+
+                override fun onResponse(call: Call, response: Response) {
+                    continuation.resume(judge(response, isHls, clen))
+                }
+            })
+        }
+    }
+
+    private fun judge(response: Response, isHls: Boolean, clen: Long?): Verdict {
+        val parsed = response.request.url
         return try {
-            StreamNetwork.probeClient.newCall(reqBuilder.build()).execute().use { resp ->
+            response.use { resp ->
                 val code = resp.code
                 val contentType = resp.header("Content-Type").orEmpty().lowercase()
                 if (code in REFUSAL_STATUSES) {

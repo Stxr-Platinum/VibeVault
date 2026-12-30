@@ -10,15 +10,12 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarScrollBehavior
@@ -36,9 +33,11 @@ import androidx.navigation.NavController
 import com.vibevault.app.R
 import com.vibevault.app.constants.HideExplicitKey
 import com.vibevault.app.constants.HideVideoSongsKey
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.Material3SettingsGroup
 import com.vibevault.app.ui.components.Material3SettingsItem
 import com.vibevault.app.ui.components.PlaybackLogsDialog
+import com.vibevault.app.ui.components.SettingsSwitch
 import com.vibevault.app.utils.PlaybackLogManager
 import com.vibevault.app.utils.rememberPreference
 
@@ -78,9 +77,9 @@ fun ContentSettings(
     ) { innerPadding ->
         Column(
             modifier = Modifier
-                .padding(innerPadding)
+                .padding(top = innerPadding.calculateTopPadding())
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp),
+                .padding(start = 16.dp, end = 16.dp, bottom = LocalBottomBarPadding.current + 16.dp),
         ) {
             Material3SettingsGroup(
                 title = stringResource(R.string.general),
@@ -89,18 +88,9 @@ fun ContentSettings(
                         icon = painterResource(R.drawable.info),
                         title = { Text(stringResource(R.string.hide_explicit)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = hideExplicit,
-                                onCheckedChange = onHideExplicitChange,
-                                thumbContent = {
-                                    Icon(
-                                        painter = painterResource(
-                                            id = if (hideExplicit) R.drawable.check else R.drawable.close
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                onCheckedChange = onHideExplicitChange
                             )
                         },
                         onClick = { onHideExplicitChange(!hideExplicit) },
@@ -110,18 +100,9 @@ fun ContentSettings(
                         icon = painterResource(R.drawable.info),
                         title = { Text(stringResource(R.string.hide_video_songs)) },
                         trailingContent = {
-                            Switch(
+                            SettingsSwitch(
                                 checked = hideVideoSongs,
-                                onCheckedChange = onHideVideoSongsChange,
-                                thumbContent = {
-                                    Icon(
-                                        painter = painterResource(
-                                            id = if (hideVideoSongs) R.drawable.check else R.drawable.close
-                                        ),
-                                        contentDescription = null,
-                                        modifier = Modifier.size(SwitchDefaults.IconSize)
-                                    )
-                                }
+                                onCheckedChange = onHideVideoSongsChange
                             )
                         },
                         onClick = { onHideVideoSongsChange(!hideVideoSongs) },
@@ -145,7 +126,6 @@ fun ContentSettings(
                     )
                 )
             )
-            Spacer(modifier = Modifier.height(16.dp))
         }
     }
 }

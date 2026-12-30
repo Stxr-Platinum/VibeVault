@@ -1,7 +1,6 @@
 package com.vibevault.app.ui.screens.player
 
 import androidx.activity.compose.BackHandler
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.animateDpAsState
@@ -10,7 +9,6 @@ import androidx.compose.animation.core.Spring
 import androidx.compose.foundation.background
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.zIndex
 import com.vibevault.app.ui.obsidian.backdropSource
 import com.vibevault.app.ui.obsidian.optimizedHazeEffect
@@ -20,12 +18,10 @@ import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.HazeStyle
 import dev.chrisbanes.haze.HazeTint
 import kotlin.math.PI
-import kotlin.math.roundToInt
 import kotlin.math.sin
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -54,42 +50,26 @@ import android.os.Looper
 import android.provider.Settings
 import androidx.compose.ui.unit.sp
 import com.vibevault.app.ui.components.BitChordThinSlider
+import com.vibevault.app.ui.components.FloatingFrostedDialog
 import com.vibevault.app.ui.icons.BitChordIcons
 import com.vibevault.app.ui.screens.player.components.BitChordLiveLyricStrip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.core.LinearEasing
-import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.animateFloat
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.togetherWith
-import androidx.compose.ui.draw.alpha
-import androidx.compose.ui.draw.blur
-import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.BlendMode
-import androidx.compose.ui.graphics.Brush
-import androidx.compose.ui.graphics.ColorFilter
-import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.graphics.lerp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -97,7 +77,6 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.vibevault.app.constants.*
-import com.vibevault.app.ui.components.MiniPlayerBackgroundLayer
 import com.vibevault.app.utils.rememberPreference
 import com.vibevault.app.utils.rememberEnumPreference
 import com.vibevault.app.ui.theme.PlayerColorExtractor
@@ -152,6 +131,9 @@ fun PlayerScreen(
     val (sliderStyle) = rememberEnumPreference(SliderStyleKey, SliderStyle.WAVY)
     val (squigglySlider) = rememberPreference(SquigglySliderKey, defaultValue = false)
     val (playerBackground) = rememberEnumPreference(PlayerBackgroundStyleKey, PlayerBackgroundStyle.LIVE_MESH)
+    val (trackTransitionStyle) = rememberEnumPreference(TrackTransitionStyleKey, TrackTransitionStyle.SKETCH)
+    val (animatedCoverArt) = rememberPreference(AnimatedCoverArtKey, defaultValue = true)
+    val artworkZoom = rememberArtworkZoom(isPlaying)
     val (obsidianLyricsStyle, onObsidianLyricsStyleChange) = rememberEnumPreference(ObsidianLyricsStyleKey, ObsidianLyricsStyle.OBSIDIAN)
     val (appleMusicLyricsBlur) = rememberPreference(AppleMusicLyricsBlurKey, defaultValue = true)
 
@@ -230,21 +212,10 @@ fun PlayerScreen(
                                 .resizeBitmapArea(100 * 100)
                                 .generate()
                         }
-                        val extractedColors = if (playerBackground == PlayerBackgroundStyle.GLOW_ANIMATED || playerBackground == PlayerBackgroundStyle.GLOW) {
-                            listOfNotNull(
-                                palette.getVibrantColor(fallbackColor).let { Color(it) },
-                                palette.getLightVibrantColor(fallbackColor).let { Color(it) },
-                                palette.getDarkVibrantColor(fallbackColor).let { Color(it) },
-                                palette.getMutedColor(fallbackColor).let { Color(it) },
-                                palette.getLightMutedColor(fallbackColor).let { Color(it) },
-                                palette.getDarkMutedColor(fallbackColor).let { Color(it) }
-                            ).distinct()
-                        } else {
-                            PlayerColorExtractor.extractGradientColors(
-                                palette = palette,
-                                fallbackColor = fallbackColor
-                            )
-                        }
+                        val extractedColors = PlayerColorExtractor.extractGradientColors(
+                            palette = palette,
+                            fallbackColor = fallbackColor
+                        )
                         withContext(Dispatchers.Main) { onGradientColorsChange(extractedColors) }
                     }
                 }
@@ -258,10 +229,10 @@ fun PlayerScreen(
         val addContext = LocalContext.current
 
         if (showCreateDialog) {
-            AlertDialog(
-                onDismissRequest = { showCreateDialog = false; newPlaylistName = "" },
-                title = { Text("Create Playlist", color = Color.White) },
-                text = {
+            FloatingFrostedDialog(onDismissRequest = { showCreateDialog = false; newPlaylistName = "" }) {
+                Column(Modifier.padding(24.dp)) {
+                    Text("Create Playlist", color = Color.White, style = MaterialTheme.typography.headlineSmall)
+                    Spacer(Modifier.height(16.dp))
                     OutlinedTextField(
                         value = newPlaylistName,
                         onValueChange = { newPlaylistName = it },
@@ -277,36 +248,39 @@ fun PlayerScreen(
                             unfocusedBorderColor = Color.Gray
                         )
                     )
-                },
-                confirmButton = {
-                    TextButton(
-                        onClick = {
-                            if (newPlaylistName.isNotBlank()) {
-                                viewModel.createPlaylist(newPlaylistName.trim())
-                                android.widget.Toast.makeText(addContext, "Playlist \"${newPlaylistName.trim()}\" created", android.widget.Toast.LENGTH_SHORT).show()
-                                newPlaylistName = ""
-                                showCreateDialog = false
-                            }
-                        },
-                        enabled = newPlaylistName.isNotBlank()
-                    ) {
-                        Text("Create", color = if (newPlaylistName.isNotBlank()) androidx.compose.material3.MaterialTheme.colorScheme.primary else Color.Gray)
+                    Spacer(Modifier.height(24.dp))
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
+                        TextButton(onClick = { showCreateDialog = false; newPlaylistName = "" }) {
+                            Text("Cancel", color = Color.White)
+                        }
+                        TextButton(
+                            onClick = {
+                                if (newPlaylistName.isNotBlank()) {
+                                    viewModel.createPlaylist(newPlaylistName.trim())
+                                    android.widget.Toast.makeText(addContext, "Playlist \"${newPlaylistName.trim()}\" created", android.widget.Toast.LENGTH_SHORT).show()
+                                    newPlaylistName = ""
+                                    showCreateDialog = false
+                                }
+                            },
+                            enabled = newPlaylistName.isNotBlank()
+                        ) {
+                            Text("Create", color = if (newPlaylistName.isNotBlank()) androidx.compose.material3.MaterialTheme.colorScheme.primary else Color.Gray)
+                        }
                     }
-                },
-                dismissButton = {
-                    TextButton(onClick = { showCreateDialog = false; newPlaylistName = "" }) {
-                        Text("Cancel", color = Color.White)
-                    }
-                },
-                containerColor = Color(0xFF282828)
-            )
+                }
+            }
         }
 
-        AlertDialog(
-            onDismissRequest = { showAddToPlaylistDialog = false },
-            title = { Text("Add to Playlist", color = Color.White) },
-            text = {
-                LazyColumn {
+        FloatingFrostedDialog(onDismissRequest = { showAddToPlaylistDialog = false }) {
+            Column(Modifier.padding(vertical = 24.dp)) {
+                Text(
+                    "Add to Playlist",
+                    color = Color.White,
+                    style = MaterialTheme.typography.headlineSmall,
+                    modifier = Modifier.padding(horizontal = 24.dp)
+                )
+                Spacer(Modifier.height(8.dp))
+                LazyColumn(modifier = Modifier.weight(1f, fill = false).padding(horizontal = 8.dp)) {
                     item {
                         Row(
                             modifier = Modifier
@@ -345,14 +319,14 @@ fun PlayerScreen(
                         }
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAddToPlaylistDialog = false }) {
-                    Text("Close", color = androidx.compose.material3.MaterialTheme.colorScheme.primary)
+                TextButton(
+                    onClick = { showAddToPlaylistDialog = false },
+                    modifier = Modifier.align(Alignment.End).padding(horizontal = 24.dp)
+                ) {
+                    Text("Close", color = MaterialTheme.colorScheme.primary)
                 }
-            },
-            containerColor = Color(0xFF282828)
-        )
+            }
+        }
     }
 
     LaunchedEffect(trackId) {
@@ -369,7 +343,13 @@ fun PlayerScreen(
     }
 
     val track = currentTrack!!
-    val (cropAlbumArt) = com.vibevault.app.utils.rememberPreference(com.vibevault.app.constants.CropAlbumArtKey, defaultValue = false)
+
+    // Shared by the artwork and the controls, which move out of the way of the lyrics as one.
+    val lyricsMorph = Modifier.graphicsLayer {
+        val lp = lyricsAnimProgress.coerceIn(0f, 1f)
+        alpha = 1f - lp
+        translationY = size.height * 0.12f * lp
+    }
 
     Scaffold(
         modifier = Modifier.fillMaxSize()
@@ -386,24 +366,31 @@ fun PlayerScreen(
                 }
         ) {
             Box(modifier = Modifier.fillMaxSize().backdropSource(lyricsHazeState)) {
-                FullPlayerBackgroundLayer(
-                    playerBackground = playerBackground,
-                    track = track,
-                    gradientColors = gradientColors,
-                    showInlineLyrics = showInlineLyrics
+                PlayerBackground(
+                    style = playerBackground,
+                    artworkUrl = track.albumImageUrl,
+                    isPlaying = isPlaying,
+                    showLyrics = showInlineLyrics,
+                    backdrop = { artworkZoom.progress }
                 )
             }
+            PlayerArtwork(
+                track = track,
+                zoom = artworkZoom,
+                slotCornerRadius = if (useMinimalisticPlayerDesign) 20.dp else 10.dp,
+                transitionStyle = trackTransitionStyle,
+                animatedCover = animatedCoverArt,
+                coverVisible = !showInlineLyrics,
+                directionFrom = { previousId -> trackChangeDirection(queue.map { it.id }, previousId, currentIndex) },
+                modifier = lyricsMorph
+            )
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Transparent)
+                    .then(lyricsMorph)
+                    .onPlaced { artworkZoom.container = it }
                     .padding(innerPadding)
                     .padding(horizontal = 16.dp)
-                    .graphicsLayer {
-                        val lp = lyricsAnimProgress.coerceIn(0f, 1f)
-                        alpha = (1f - lp).coerceIn(0f, 1f)
-                        translationY = size.height * 0.12f * lp
-                    }
                     .pointerInput(showInlineLyrics) {
                         var totalDragDistance = 0f
                         detectVerticalDragGestures(
@@ -510,251 +497,183 @@ fun PlayerScreen(
                     Color(android.graphics.Color.HSVToColor(bgHsv))
                 }
 
-                if (playerBackground == PlayerBackgroundStyle.APPLE_MUSIC) {
-                    // Apple Music background mode: empty spacer taking full remaining height to shift bar to bottom
-                    Spacer(modifier = Modifier.weight(1f))
+                // Reserves the square; PlayerArtwork draws the cover behind the controls and may outgrow it.
+                val insetArtwork = useMinimalisticPlayerDesign || !useNewPlayerDesign
+                Box(
+                    modifier = if (insetArtwork) Modifier.fillMaxWidth().weight(1f) else Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = if (insetArtwork) 24.dp else 0.dp)
+                            .aspectRatio(1f)
+                            .onGloballyPositioned(artworkZoom::onSlotPlaced)
+                            .clickable(
+                                interactionSource = null,
+                                indication = null,
+                                onClickLabel = if (artworkZoom.expanded) "Shrink artwork" else "Expand artwork",
+                                role = Role.Button,
+                                onClick = artworkZoom::toggle
+                            )
+                            .semantics { contentDescription = track.album.ifBlank { track.title } }
+                    )
+                }
+                Spacer(Modifier.height(if (insetArtwork) 14.dp else 24.dp))
 
-                    Spacer(Modifier.height(8.dp))
-
-                    run {
-                        // Apple Music Background Style track title, artist and circular more button
+                // Title and Actions
+                Row(
+                    modifier = Modifier.fillMaxWidth().onGloballyPositioned(artworkZoom::onTitlePlaced),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = track.title,
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.basicMarquee()
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = track.artist,
+                            style = MaterialTheme.typography.titleMedium,
+                            color = Color.White.copy(alpha = 0.65f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.basicMarquee()
+                        )
+                    }
+                    
+                    if (useMinimalisticPlayerDesign) {
                         Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 4.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = track.title,
-                                    style = MaterialTheme.typography.titleLarge.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 22.sp
-                                    ),
-                                    color = Color.White,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.basicMarquee()
-                                )
-                                Spacer(Modifier.height(2.dp))
-                                Text(
-                                    text = track.artist,
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Medium),
-                                    color = Color.White.copy(alpha = 0.72f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.basicMarquee()
-                                )
-                            }
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.22f))
-                                    .clickable { showPlaylistMenu = true },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreHoriz,
-                                    contentDescription = "More options",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        }
-                    }
-                } else {
-                    // Standard Artwork View (High Resolution 1200x1200px)
-                    val artworkShape = if (useMinimalisticPlayerDesign) RoundedCornerShape(20.dp) else RoundedCornerShape(10.dp)
-                    val artworkPadding = if (useMinimalisticPlayerDesign || !useNewPlayerDesign) 24.dp else 0.dp
-
-                    if (useMinimalisticPlayerDesign || !useNewPlayerDesign) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AsyncImage(
-                                model = track.albumImageUrl.resize(1200, 1200),
-                                contentDescription = track.album,
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = artworkPadding)
-                                    .aspectRatio(1f)
-                                    .clip(artworkShape),
-                                contentScale = if (cropAlbumArt) ContentScale.Crop else ContentScale.Fit
-                            )
-                        }
-                        Spacer(Modifier.height(14.dp))
-                    } else {
-                        AsyncImage(
-                            model = track.albumImageUrl.resize(1200, 1200),
-                            contentDescription = track.album,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = artworkPadding)
-                                .aspectRatio(1f)
-                                .clip(artworkShape),
-                            contentScale = if (cropAlbumArt) ContentScale.Crop else ContentScale.Fit
-                        )
-                        Spacer(Modifier.height(24.dp))
-                    }
-
-                    // Title and Actions
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = track.title,
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontWeight = FontWeight.Bold
-                                ),
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.basicMarquee()
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = track.artist,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = Color.White.copy(alpha = 0.65f),
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.basicMarquee()
-                            )
-                        }
-                        
-                        if (useMinimalisticPlayerDesign) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Surface(
-                                    onClick = {
-                                        val intent = android.content.Intent().apply {
-                                            action = android.content.Intent.ACTION_SEND
-                                            type = "text/plain"
-                                            putExtra(android.content.Intent.EXTRA_TEXT, "https://music.youtube.com/watch?v=${track.id}")
-                                        }
-                                        context.startActivity(android.content.Intent.createChooser(intent, null))
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = Color.White.copy(alpha = 0.12f),
-                                    modifier = Modifier.size(width = 44.dp, height = 44.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                        Icon(
-                                            painter = androidx.compose.ui.res.painterResource(com.vibevault.app.R.drawable.share),
-                                            contentDescription = "Share",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(22.dp)
-                                        )
+                            Surface(
+                                onClick = {
+                                    val intent = android.content.Intent().apply {
+                                        action = android.content.Intent.ACTION_SEND
+                                        type = "text/plain"
+                                        putExtra(android.content.Intent.EXTRA_TEXT, "https://music.youtube.com/watch?v=${track.id}")
                                     }
-                                }
-
-                                Surface(
-                                    onClick = {
-                                        localIsLiked = !localIsLiked
-                                        viewModel.toggleLike()
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = if (localIsLiked) MaterialTheme.colorScheme.error.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.12f),
-                                    modifier = Modifier.size(width = 44.dp, height = 44.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                        Icon(
-                                            if (localIsLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
-                                            contentDescription = "Like",
-                                            tint = if (localIsLiked) MaterialTheme.colorScheme.error else Color.White,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                }
-
-                                Surface(
-                                    onClick = { showPlaylistMenu = true },
-                                    shape = RoundedCornerShape(14.dp),
-                                    color = Color.White.copy(alpha = 0.12f),
-                                    modifier = Modifier.size(width = 44.dp, height = 44.dp)
-                                ) {
-                                    Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                        Icon(
-                                            painter = androidx.compose.ui.res.painterResource(com.vibevault.app.R.drawable.more_horiz),
-                                            contentDescription = "More options",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                    }
-                                }
-                            }
-                        } else if (!useNewPlayerDesign) {
-                            Box(
-                                modifier = Modifier
-                                    .size(38.dp)
-                                    .clip(CircleShape)
-                                    .background(Color.White.copy(alpha = 0.15f))
-                                    .clickable { showPlaylistMenu = true },
-                                contentAlignment = Alignment.Center
+                                    context.startActivity(android.content.Intent.createChooser(intent, null))
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.White.copy(alpha = 0.12f),
+                                modifier = Modifier.size(width = 44.dp, height = 44.dp)
                             ) {
-                                Icon(
-                                    imageVector = Icons.Rounded.MoreHoriz,
-                                    contentDescription = "More",
-                                    tint = Color.White,
-                                    modifier = Modifier.size(22.dp)
-                                )
-                            }
-                        } else {
-                            val shareShape = RoundedCornerShape(
-                                topStart = 50.dp, bottomStart = 50.dp,
-                                topEnd = 3.dp, bottomEnd = 3.dp
-                            )
-
-                            val favShape = RoundedCornerShape(
-                                topStart = 3.dp, bottomStart = 3.dp,
-                                topEnd = 50.dp, bottomEnd = 50.dp
-                            )
-
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                val buttonColor = dynamicButtonContainerColor
-                                val iconColor = Color.White
-                                
-                                FilledIconButton(
-                                    onClick = { showAddToPlaylistDialog = true },
-                                    shape = shareShape,
-                                    colors = IconButtonDefaults.filledIconButtonColors(
-                                        containerColor = buttonColor,
-                                        contentColor = iconColor,
-                                    ),
-                                    modifier = Modifier.size(width = 50.dp, height = 42.dp),
-                                ) {
-                                    Icon(Icons.Default.Add, contentDescription = "Add to playlist", modifier = Modifier.size(24.dp))
-                                }
-                                FilledIconButton(
-                                    onClick = { 
-                                        localIsLiked = !localIsLiked
-                                        viewModel.toggleLike() 
-                                    },
-                                    shape = favShape,
-                                    colors = IconButtonDefaults.filledIconButtonColors(
-                                        containerColor = buttonColor,
-                                        contentColor = iconColor,
-                                    ),
-                                    modifier = Modifier.size(width = 50.dp, height = 42.dp),
-                                ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                     Icon(
-                                        if (localIsLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, 
-                                        contentDescription = "Like", 
-                                        modifier = Modifier.size(24.dp),
-                                        tint = if (localIsLiked) MaterialTheme.colorScheme.primary else iconColor
+                                        painter = androidx.compose.ui.res.painterResource(com.vibevault.app.R.drawable.share),
+                                        contentDescription = "Share",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
                                     )
                                 }
+                            }
+
+                            Surface(
+                                onClick = {
+                                    localIsLiked = !localIsLiked
+                                    viewModel.toggleLike()
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                color = if (localIsLiked) MaterialTheme.colorScheme.error.copy(alpha = 0.25f) else Color.White.copy(alpha = 0.12f),
+                                modifier = Modifier.size(width = 44.dp, height = 44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Icon(
+                                        if (localIsLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder,
+                                        contentDescription = "Like",
+                                        tint = if (localIsLiked) MaterialTheme.colorScheme.error else Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = { showPlaylistMenu = true },
+                                shape = RoundedCornerShape(14.dp),
+                                color = Color.White.copy(alpha = 0.12f),
+                                modifier = Modifier.size(width = 44.dp, height = 44.dp)
+                            ) {
+                                Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
+                                    Icon(
+                                        painter = androidx.compose.ui.res.painterResource(com.vibevault.app.R.drawable.more_horiz),
+                                        contentDescription = "More options",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+                        }
+                    } else if (!useNewPlayerDesign) {
+                        Box(
+                            modifier = Modifier
+                                .size(38.dp)
+                                .clip(CircleShape)
+                                .background(Color.White.copy(alpha = 0.15f))
+                                .clickable { showPlaylistMenu = true },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.MoreHoriz,
+                                contentDescription = "More",
+                                tint = Color.White,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    } else {
+                        val shareShape = RoundedCornerShape(
+                            topStart = 50.dp, bottomStart = 50.dp,
+                            topEnd = 3.dp, bottomEnd = 3.dp
+                        )
+
+                        val favShape = RoundedCornerShape(
+                            topStart = 3.dp, bottomStart = 3.dp,
+                            topEnd = 50.dp, bottomEnd = 50.dp
+                        )
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            val buttonColor = dynamicButtonContainerColor
+                            val iconColor = Color.White
+                            
+                            FilledIconButton(
+                                onClick = { showAddToPlaylistDialog = true },
+                                shape = shareShape,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = buttonColor,
+                                    contentColor = iconColor,
+                                ),
+                                modifier = Modifier.size(width = 50.dp, height = 42.dp),
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = "Add to playlist", modifier = Modifier.size(24.dp))
+                            }
+                            FilledIconButton(
+                                onClick = { 
+                                    localIsLiked = !localIsLiked
+                                    viewModel.toggleLike() 
+                                },
+                                shape = favShape,
+                                colors = IconButtonDefaults.filledIconButtonColors(
+                                    containerColor = buttonColor,
+                                    contentColor = iconColor,
+                                ),
+                                modifier = Modifier.size(width = 50.dp, height = 42.dp),
+                            ) {
+                                Icon(
+                                    if (localIsLiked) Icons.Default.Favorite else Icons.Default.FavoriteBorder, 
+                                    contentDescription = "Like", 
+                                    modifier = Modifier.size(24.dp),
+                                    tint = if (localIsLiked) MaterialTheme.colorScheme.primary else iconColor
+                                )
                             }
                         }
                     }
@@ -1629,7 +1548,8 @@ fun PlayerScreen(
             },
             onTrackIndexClick = { index ->
                 viewModel.playTrackAtIndex(index)
-            }
+            },
+            onMoveTrack = viewModel::moveQueueItem
         )
     }
 
@@ -1645,11 +1565,15 @@ fun PlayerScreen(
     if (showLyricsSheet) {
         LyricsBottomSheet(
             track = track,
+            viewModel = viewModel,
             onDismiss = { showLyricsSheet = false }
         )
     }
 
     if (showPlaylistMenu) {
+        val webState by viewModel.webState.collectAsStateWithLifecycle()
+        // Spotify's own player decides the source and quality of its songs.
+        val hasSources = webState.track == null
         PlayerMenuBottomSheet(
             track = track,
             isLiked = localIsLiked,
@@ -1680,7 +1604,13 @@ fun PlayerScreen(
             },
             onShowDetails = {
                 showSongDetailsDialog = true
-            }
+            },
+            sleepTimerActive = sleepTimerActive,
+            onSleepTimer = { if (sleepTimerActive) viewModel.clearSleepTimer() else showSleepTimerDialog = true },
+            onDownloadToFolder = viewModel::downloadToFolder,
+            onUpgradeQuality = if (hasSources) viewModel::upgradeQuality else null,
+            onOriginalAudio = if (hasSources) viewModel::useOriginalAudio else null,
+            audioFormat = audioFormatInfo
         )
     }
 
@@ -1952,481 +1882,6 @@ private fun PlayerProgressSection(
             formatTime(safeDuration.toLong()),
             style = MaterialTheme.typography.labelSmall,
             color = Color.White.copy(alpha = 0.55f)
-        )
-    }
-}
-
-@Composable
-fun FullPlayerBackgroundLayer(
-    playerBackground: PlayerBackgroundStyle,
-    track: com.vibevault.app.domain.model.Track?,
-    gradientColors: List<Color>,
-    showInlineLyrics: Boolean = false
-) {
-    val context = LocalContext.current
-    val thumbnailUrl = track?.albumImageUrl
-
-    when (playerBackground) {
-        PlayerBackgroundStyle.BLUR -> {
-            val blurredBitmap = rememberArtworkBlurBitmap(thumbnailUrl)
-            androidx.compose.animation.Crossfade(
-                targetState = blurredBitmap,
-                animationSpec = tween(durationMillis = 320),
-                label = "blurBackground"
-            ) { bitmap ->
-                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF121212))) {
-                    if (bitmap != null) {
-                        androidx.compose.foundation.Image(
-                            bitmap = bitmap,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.45f))
-                    )
-                }
-            }
-        }
-        PlayerBackgroundStyle.BLUR_GRADIENT -> {
-            val blurredBitmap = rememberArtworkBlurBitmap(thumbnailUrl)
-            androidx.compose.animation.Crossfade(
-                targetState = blurredBitmap,
-                animationSpec = tween(durationMillis = 320),
-                label = "blurGradientBackground"
-            ) { bitmap ->
-                Box(modifier = Modifier.fillMaxSize().background(Color(0xFF121212))) {
-                    if (bitmap != null) {
-                        androidx.compose.foundation.Image(
-                            bitmap = bitmap,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
-                    }
-                    val gradientColorStops = com.vibevault.app.ui.theme.PlayerBackgroundColorUtils.buildBlurGradientStops(gradientColors)
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Brush.verticalGradient(colorStops = gradientColorStops))
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.05f))
-                    )
-                }
-            }
-        }
-        PlayerBackgroundStyle.GLOW -> {
-            AnimatedContent(
-                targetState = gradientColors,
-                transitionSpec = { fadeIn(tween(1200)).togetherWith(fadeOut(tween(1200))) },
-                label = "glowBackground"
-            ) { colors ->
-                if (colors.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .drawWithCache {
-                                val width = size.width
-                                val height = size.height
-                                val baseColor = Color(0xFF050505)
-
-                                val color1 = colors.getOrElse(0) { Color.DarkGray }
-                                val color2 = colors.getOrElse(1) { color1 }
-                                val color3 = colors.getOrElse(2) { color2 }
-                                val color4 = colors.getOrElse(3) { color1 }
-                                val color5 = colors.getOrElse(4) { color2 }
-                                val color6 = colors.getOrElse(5) { color3 }
-
-                                val brush1 = Brush.radialGradient(
-                                    colors = listOf(color1.copy(alpha = 0.8f), color1.copy(alpha = 0.5f), Color.Transparent),
-                                    center = Offset(width * 0.2f, height * 0.25f),
-                                    radius = width * 1.2f
-                                )
-                                val brush2 = Brush.radialGradient(
-                                    colors = listOf(color2.copy(alpha = 0.75f), color2.copy(alpha = 0.45f), Color.Transparent),
-                                    center = Offset(width * 0.85f, height * 0.8f),
-                                    radius = width * 1.1f
-                                )
-                                val brush3 = Brush.radialGradient(
-                                    colors = listOf(color3.copy(alpha = 0.7f), color3.copy(alpha = 0.4f), Color.Transparent),
-                                    center = Offset(width * 0.9f, height * 0.15f),
-                                    radius = width * 1.0f
-                                )
-                                val brush4 = Brush.radialGradient(
-                                    colors = listOf(color4.copy(alpha = 0.65f), color4.copy(alpha = 0.35f), Color.Transparent),
-                                    center = Offset(width * 0.1f, height * 0.9f),
-                                    radius = width * 1.0f
-                                )
-                                val brush5 = Brush.radialGradient(
-                                    colors = listOf(color5.copy(alpha = 0.6f), color5.copy(alpha = 0.3f), Color.Transparent),
-                                    center = Offset(width * 0.5f, height * 0.1f),
-                                    radius = width * 0.9f
-                                )
-                                val brush6 = Brush.radialGradient(
-                                    colors = listOf(color6.copy(alpha = 0.6f), color6.copy(alpha = 0.3f), Color.Transparent),
-                                    center = Offset(width * 0.5f, height * 0.95f),
-                                    radius = width * 0.9f
-                                )
-
-                                onDrawBehind {
-                                    drawRect(color = baseColor)
-                                    drawRect(brush = brush1)
-                                    drawRect(brush = brush2)
-                                    drawRect(brush = brush3)
-                                    drawRect(brush = brush4)
-                                    drawRect(brush = brush5)
-                                    drawRect(brush = brush6)
-                                }
-                            }
-                    )
-                }
-            }
-        }
-        PlayerBackgroundStyle.GRADIENT -> {
-            AnimatedContent(
-                targetState = gradientColors,
-                transitionSpec = { fadeIn(tween(800)).togetherWith(fadeOut(tween(800))) },
-                label = "gradientBackground"
-            ) { colors ->
-                if (colors.isNotEmpty()) {
-                    val gradientColorStops = if (colors.size >= 3) {
-                        arrayOf(
-                            0.0f to colors[0],
-                            0.5f to colors[1],
-                            1.0f to colors[2]
-                        )
-                    } else {
-                        arrayOf(
-                            0.0f to colors[0],
-                            0.6f to colors[0].copy(alpha = 0.7f),
-                            1.0f to Color.Black
-                        )
-                    }
-                    Box(
-                        Modifier
-                            .fillMaxSize()
-                            .background(Brush.verticalGradient(colorStops = gradientColorStops))
-                            .background(Color.Black.copy(alpha = 0.2f))
-                    )
-                }
-            }
-        }
-        PlayerBackgroundStyle.GLOW_ANIMATED -> {
-                AnimatedContent(
-                    targetState = gradientColors,
-                    transitionSpec = {
-                        fadeIn(tween(1200)) togetherWith fadeOut(tween(1200))
-                    },
-                    label = "GlowAnimatedContent"
-                ) { colors ->
-                    if (colors.isNotEmpty()) {
-                        val infiniteTransition = rememberInfiniteTransition(label = "GlowAnimation")
-
-                        val progress by infiniteTransition.animateFloat(
-                            initialValue = 0f,
-                            targetValue = 1f,
-                            animationSpec = infiniteRepeatable(
-                                animation = tween(20000, easing = LinearEasing),
-                                repeatMode = RepeatMode.Restart
-                            ),
-                            label = "glowProgress"
-                        )
-
-                        fun rotatedColorAt(index: Int): Color {
-                            val size = colors.size
-                            val idx = index.toFloat() + progress * size
-                            val a = kotlin.math.floor(idx).toInt() % size
-                            val b = (a + 1) % size
-                            val frac = idx - kotlin.math.floor(idx)
-                            return androidx.compose.ui.graphics.lerp(colors.getOrElse(a) { Color.DarkGray }, colors.getOrElse(b) { Color.DarkGray }, frac)
-                        }
-
-                        fun oscillate(min: Float, max: Float, phase: Float, speed: Float = 1f): Float {
-                            // speed MUST be an integer to ensure seamless looping when progress wraps from 1f to 0f.
-                            val v = kotlin.math.sin(2f * kotlin.math.PI.toFloat() * (progress * speed + phase)).toFloat()
-                            return min + (max - min) * ((v + 1f) * 0.5f)
-                        }
-
-                        val color1 = rotatedColorAt(0)
-                        val color2 = rotatedColorAt(1)
-                        val color3 = rotatedColorAt(2)
-                        val color4 = rotatedColorAt(3)
-                        val color5 = rotatedColorAt(4)
-                        val color6 = rotatedColorAt(5)
-
-                        val o1x = oscillate(0.0f, 1.0f, 0.00f, 1.0f)
-                        val o1y = oscillate(0.0f, 0.5f, 0.07f, 1.0f)
-                        val r1 = oscillate(0.8f, 1.6f, 0.12f, 1.0f)
-
-                        val o2x = oscillate(1.0f, 0.0f, 0.2f, 1.0f)
-                        val o2y = oscillate(0.5f, 1.0f, 0.25f, 1.0f)
-                        val r2 = oscillate(0.7f, 1.5f, 0.18f, 1.0f)
-
-                        val o3x = oscillate(0.2f, 0.8f, 0.33f, 1.0f)
-                        val o3y = oscillate(0.8f, 0.2f, 0.36f, 1.0f)
-                        val r3 = oscillate(0.6f, 1.4f, 0.29f, 1.0f)
-
-                        val o4x = oscillate(0.3f, 0.7f, 0.44f, 1.0f)
-                        val o4y = oscillate(0.2f, 0.8f, 0.41f, 1.0f)
-                        val r4 = oscillate(0.9f, 1.7f, 0.47f, 1.0f)
-
-                        val o5x = oscillate(0.4f, 0.6f, 0.55f, 1.0f)
-                        val o5y = oscillate(0.0f, 1.0f, 0.51f, 1.0f)
-                        val r5 = oscillate(0.7f, 1.5f, 0.58f, 1.0f)
-
-                        val o6x = oscillate(0.0f, 1.0f, 0.66f, 1.0f)
-                        val o6y = oscillate(0.5f, 0.7f, 0.62f, 1.0f)
-                        val r6 = oscillate(0.8f, 1.8f, 0.69f, 1.0f)
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .drawWithCache {
-                                    val width = size.width
-                                    val height = size.height
-                                    val baseColor = Color(0xFF050505)
-
-                                    val brush1 = Brush.radialGradient(
-                                        colors = listOf(color1.copy(alpha = 0.85f), color1.copy(alpha = 0.5f), Color.Transparent),
-                                        center = Offset(width * o1x, height * o1y),
-                                        radius = width * r1
-                                    )
-                                    val brush2 = Brush.radialGradient(
-                                        colors = listOf(color2.copy(alpha = 0.8f), color2.copy(alpha = 0.45f), Color.Transparent),
-                                        center = Offset(width * o2x, height * o2y),
-                                        radius = width * r2
-                                    )
-                                    val brush3 = Brush.radialGradient(
-                                        colors = listOf(color3.copy(alpha = 0.75f), color3.copy(alpha = 0.4f), Color.Transparent),
-                                        center = Offset(width * o3x, height * o3y),
-                                        radius = width * r3
-                                    )
-                                    val brush4 = Brush.radialGradient(
-                                        colors = listOf(color4.copy(alpha = 0.7f), color4.copy(alpha = 0.35f), Color.Transparent),
-                                        center = Offset(width * o4x, height * o4y),
-                                        radius = width * r4
-                                    )
-                                    val brush5 = Brush.radialGradient(
-                                        colors = listOf(color5.copy(alpha = 0.65f), color5.copy(alpha = 0.3f), Color.Transparent),
-                                        center = Offset(width * o5x, height * o5y),
-                                        radius = width * r5
-                                    )
-                                    val brush6 = Brush.radialGradient(
-                                        colors = listOf(color6.copy(alpha = 0.6f), color6.copy(alpha = 0.25f), Color.Transparent),
-                                        center = Offset(width * o6x, height * o6y),
-                                        radius = width * r6
-                                    )
-
-                                    onDrawBehind {
-                                        drawRect(color = baseColor)
-                                        drawRect(brush = brush1)
-                                        drawRect(brush = brush2)
-                                        drawRect(brush = brush3)
-                                        drawRect(brush = brush4)
-                                        drawRect(brush = brush5)
-                                        drawRect(brush = brush6)
-                                    }
-                                }
-                        )
-                    }
-                }
-            }
-
-        PlayerBackgroundStyle.APPLE_MUSIC -> {
-            AnimatedContent(
-                targetState = thumbnailUrl,
-                transitionSpec = { fadeIn(tween(1200)).togetherWith(fadeOut(tween(1200))) },
-                label = "appleMusicBackground"
-            ) { url ->
-                if (url != null) {
-                    val highResUrl = remember(url) { url.resize(1200, 1200) }
-                    Box(modifier = Modifier.fillMaxSize()) {
-                        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.S) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(highResUrl)
-                                    .allowHardware(false)
-                                    .build(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .blur(120.dp)
-                            )
-                        }
-
-                        val clearArtworkAlpha by animateFloatAsState(
-                            targetValue = if (showInlineLyrics) 0.0f else 1.0f,
-                            animationSpec = tween(500),
-                            label = "clearArtworkAlpha"
-                        )
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .fillMaxHeight(0.72f)
-                                .alpha(clearArtworkAlpha)
-                                .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
-                                .drawWithContent {
-                                    drawContent()
-                                    drawRect(
-                                        brush = Brush.verticalGradient(
-                                            colorStops = arrayOf(
-                                                0.00f to Color.Black,
-                                                0.65f to Color.Black,
-                                                0.88f to Color.Black.copy(alpha = 0.4f),
-                                                1.00f to Color.Transparent,
-                                            )
-                                        ),
-                                        blendMode = BlendMode.DstIn
-                                    )
-                                }
-                        ) {
-                            AsyncImage(
-                                model = ImageRequest.Builder(context)
-                                    .data(highResUrl)
-                                    .crossfade(true)
-                                    .build(),
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        }
-
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .background(
-                                    Brush.verticalGradient(
-                                        listOf(
-                                            Color.Black.copy(alpha = 0.05f),
-                                            Color.Black.copy(alpha = 0.45f)
-                                        )
-                                    )
-                                )
-                        )
-                    }
-                }
-            }
-        }
-        PlayerBackgroundStyle.LIVE_MESH -> {
-            // Use pre-blurred off-thread ImageBitmap (vivi-music ArtworkBlurEngine) so rotation
-            // animates at 60-120fps without triple 100-120dp RenderEffect blur GPU passes.
-            val blurredBitmap = rememberArtworkBlurBitmap(thumbnailUrl)
-            val infiniteTransition = rememberInfiniteTransition(label = "liveMeshRotation")
-            val anchorRotation by infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = -360f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(80000, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "anchorRotation"
-            )
-            val fastRotation by infiniteTransition.animateFloat(
-                initialValue = 0f,
-                targetValue = 360f,
-                animationSpec = infiniteRepeatable(
-                    animation = tween(40000, easing = LinearEasing),
-                    repeatMode = RepeatMode.Restart
-                ),
-                label = "fastRotation"
-            )
-
-            androidx.compose.animation.Crossfade(
-                targetState = blurredBitmap,
-                animationSpec = tween(durationMillis = 450),
-                label = "liveMeshBackground"
-            ) { bitmap ->
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .background(Color(0xFF0A0A0A))
-                ) {
-                    if (bitmap != null) {
-                        val colorFilter = remember {
-                            val m = ColorMatrix()
-                            m.setToSaturation(1.65f)
-                            ColorFilter.colorMatrix(m)
-                        }
-                        Box(
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .graphicsLayer {
-                                    scaleX = 1.6f
-                                    scaleY = 1.6f
-                                }
-                        ) {
-                            androidx.compose.foundation.Image(
-                                bitmap = bitmap,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                colorFilter = colorFilter,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer { rotationZ = anchorRotation }
-                            )
-                            androidx.compose.foundation.Image(
-                                bitmap = bitmap,
-                                contentDescription = null,
-                                contentScale = ContentScale.Crop,
-                                colorFilter = colorFilter,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        rotationZ = fastRotation
-                                        alpha = 0.55f
-                                    }
-                            )
-                        }
-                    }
-
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(Color.Black.copy(alpha = 0.25f))
-                    )
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .background(
-                                Brush.verticalGradient(
-                                    listOf(
-                                        Color.Transparent,
-                                        Color.Black.copy(alpha = 0.30f)
-                                    )
-                                )
-                            )
-                    )
-                }
-            }
-        }
-        PlayerBackgroundStyle.DEFAULT -> {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color(0xFF0F0F0F))
-            )
-        }
-    }
-
-    val lyricsOverlayAlpha by animateFloatAsState(
-        targetValue = if (showInlineLyrics) 0.50f else 0f,
-        animationSpec = tween(500),
-        label = "lyricsOverlayAlpha"
-    )
-
-    if (lyricsOverlayAlpha > 0f) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = lyricsOverlayAlpha))
         )
     }
 }

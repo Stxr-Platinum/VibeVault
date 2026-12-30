@@ -350,9 +350,9 @@ object StreamNetwork {
 
     val probeClient: OkHttpClient by lazy {
         sharedClient.newBuilder()
-            .connectTimeout(4, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .callTimeout(5, TimeUnit.SECONDS)
+            .connectTimeout(2_500, TimeUnit.MILLISECONDS)
+            .readTimeout(2_500, TimeUnit.MILLISECONDS)
+            .callTimeout(3, TimeUnit.SECONDS)
             .build()
     }
 }

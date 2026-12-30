@@ -42,7 +42,6 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.MoreVert
 import androidx.compose.material.icons.rounded.PlaylistAdd
 import androidx.compose.material.icons.rounded.PlaylistPlay
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -96,7 +95,9 @@ import com.vibevault.app.R
 import com.vibevault.app.constants.ReduceDynamicBlurKey
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.ui.components.ArtworkWash
+import com.vibevault.app.ui.components.FloatingFrostedDropdownMenu
 import com.vibevault.app.ui.components.FrostedTopBar
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.ShimmerBox
 import com.vibevault.app.ui.components.TopFadeBlur
 import com.vibevault.app.ui.components.detailSkeleton
@@ -328,7 +329,7 @@ fun AlbumScreen(
             LazyColumn(
                 state = lazyListState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 120.dp)
+                contentPadding = PaddingValues(bottom = LocalBottomBarPadding.current + 16.dp)
             ) {
                 // Header item
                 item(key = "album_header") {
@@ -470,7 +471,7 @@ fun AlbumScreen(
                         )
                     }
 
-                    DropdownMenu(
+                    FloatingFrostedDropdownMenu(
                         expanded = showShareMenu,
                         onDismissRequest = { showShareMenu = false }
                     ) {
@@ -1026,7 +1027,7 @@ private fun SongRowContent(
                 )
             }
 
-            DropdownMenu(
+            FloatingFrostedDropdownMenu(
                 expanded = showMenu,
                 onDismissRequest = { showMenu = false }
             ) {

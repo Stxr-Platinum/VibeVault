@@ -62,6 +62,13 @@ class ImmersiveChromeState internal constructor(private val foldDistancePx: Floa
     var minimized by mutableStateOf(false)
         private set
 
+    /** False while there is no mini player to fold next to: the chrome then stays expanded. */
+    var canMinimize = true
+        set(value) {
+            field = value
+            if (!value) expand()
+        }
+
     private var travel = 0f
 
     fun expand() {
@@ -71,7 +78,7 @@ class ImmersiveChromeState internal constructor(private val foldDistancePx: Floa
 
     fun minimize() {
         travel = 0f
-        minimized = true
+        minimized = canMinimize
     }
 
     val scrollConnection: NestedScrollConnection = object : NestedScrollConnection {
@@ -217,13 +224,16 @@ fun ImmersiveFloatingHeader(
                 .padding(start = Immersive.Gutter, end = Immersive.Gutter - 4.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            var titleSize by remember(title) { mutableStateOf(26.sp) }
             Text(
                 text = title,
                 color = Immersive.Text,
-                fontSize = 26.sp,
+                fontSize = titleSize,
                 fontWeight = FontWeight.Bold,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
+                // Shrinks to fit beside the actions before it is cut short.
+                onTextLayout = { if (it.hasVisualOverflow && titleSize > 18.sp) titleSize *= 0.92f },
                 modifier = Modifier.weight(1f),
             )
             if (trailing != null) {

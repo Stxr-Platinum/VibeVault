@@ -3,7 +3,9 @@ package com.vibevault.app.ui.screens.profile
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowBack
 import androidx.compose.material3.*
@@ -15,6 +17,7 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.UserAvatar
 import com.vibevault.app.ui.theme.*
 
@@ -36,7 +39,9 @@ fun EditProfileScreen(
             .fillMaxSize()
             .background(androidx.compose.material3.MaterialTheme.colorScheme.background)
             .statusBarsPadding()
-            .padding(16.dp),
+            .imePadding()
+            .verticalScroll(rememberScrollState())
+            .padding(start = 16.dp, top = 16.dp, end = 16.dp, bottom = LocalBottomBarPadding.current + 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Top Bar

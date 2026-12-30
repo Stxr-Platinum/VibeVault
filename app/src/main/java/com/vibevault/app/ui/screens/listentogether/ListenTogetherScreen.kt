@@ -59,7 +59,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardOptions
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -68,7 +67,6 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton as MaterialIconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
@@ -128,6 +126,7 @@ import com.vibevault.app.data.listentogether.SuggestionReceivedPayload
 import com.vibevault.app.data.listentogether.UserInfo
 import com.vibevault.app.ui.LocalListenTogetherManager
 import com.vibevault.app.ui.components.DefaultDialog
+import com.vibevault.app.ui.components.FloatingFrostedBottomSheet
 import com.vibevault.app.ui.components.IconButton
 import com.vibevault.app.ui.components.Material3SettingsGroup
 import com.vibevault.app.ui.components.Material3SettingsItem
@@ -149,7 +148,6 @@ private val SectionGap = 10.dp
 private val StatusSectionHeight = 190.dp
 private const val ROOM_CODE_LENGTH = 8
 private const val COLLAPSED_USER_COUNT = 3
-private val SheetCorner = 40.dp
 private val BigOuter = 28.dp
 private val BigInner = 8.dp
 
@@ -2334,13 +2332,7 @@ private fun UserActionBottomSheet(
         scope.launch { sheetState.hide() }.invokeOnCompletion { block() }
     }
 
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        shape = RoundedCornerShape(topStart = SheetCorner, topEnd = SheetCorner),
-        containerColor = scheme.surfaceContainerLow,
-        dragHandle = { BottomSheetDefaults.DragHandle() }
-    ) {
+    FloatingFrostedBottomSheet(onDismissRequest = onDismiss, sheetState = sheetState) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

@@ -2,9 +2,13 @@ package com.vibevault.app.player
 
 import android.util.Log
 import androidx.media3.common.Player
+import com.vibevault.app.data.spotify.PlayQueue
+import com.vibevault.app.data.spotify.strictSpotifyOnly
 import com.vibevault.app.domain.model.Track
+import com.vibevault.app.domain.repository.MusicRepository
 import com.vibevault.app.player.queue.ListQueue
 import com.vibevault.app.player.queue.Queue
+import com.vibevault.app.player.queue.SpotifyRadioQueue
 import com.vibevault.app.player.queue.YouTubeQueue
 import com.vibevault.app.extensions.toTrack
 import com.vibevault.app.player.queue.filterDiverseCharacteristics
@@ -25,8 +29,9 @@ import javax.inject.Singleton
 
 @Singleton
 class QueueManager @Inject constructor(
-    private val sessionManager: com.vibevault.app.core.session.SessionManager
-) {
+    private val sessionManager: com.vibevault.app.core.session.SessionManager,
+    private val musicRepository: dagger.Lazy<MusicRepository>
+) : PlayQueue {
 
     private val scope = CoroutineScope(Dispatchers.Main + SupervisorJob())
     private var activeQueue: Queue? = null
@@ -37,22 +42,22 @@ class QueueManager @Inject constructor(
     private val currentQueue = mutableListOf<Track>()
 
     private val _currentIndex = MutableStateFlow(-1)
-    val currentIndex: StateFlow<Int> = _currentIndex.asStateFlow()
+    override val currentIndex: StateFlow<Int> = _currentIndex.asStateFlow()
 
     private val _currentTrack = MutableStateFlow<Track?>(null)
-    val currentTrack: StateFlow<Track?> = _currentTrack.asStateFlow()
+    override val currentTrack: StateFlow<Track?> = _currentTrack.asStateFlow()
 
     private val _queueEnded = MutableSharedFlow<Unit>(extraBufferCapacity = 1)
     val queueEnded = _queueEnded.asSharedFlow()
 
     private val _queueState = MutableStateFlow<List<Track>>(emptyList())
-    val queueState: StateFlow<List<Track>> = _queueState.asStateFlow()
+    override val queueState: StateFlow<List<Track>> = _queueState.asStateFlow()
 
     private val _shuffleModeEnabled = MutableStateFlow(false)
     val shuffleModeEnabled: StateFlow<Boolean> = _shuffleModeEnabled.asStateFlow()
 
     private val _repeatMode = MutableStateFlow(Player.REPEAT_MODE_OFF)
-    val repeatMode: StateFlow<Int> = _repeatMode.asStateFlow()
+    override val repeatMode: StateFlow<Int> = _repeatMode.asStateFlow()
 
     private val _isLoadingNextPage = MutableStateFlow(false)
     val isLoadingNextPage: StateFlow<Boolean> = _isLoadingNextPage.asStateFlow()
@@ -184,8 +189,14 @@ class QueueManager @Inject constructor(
     }
 
     fun playRadio(track: Track) {
-        setQueue(YouTubeQueue.radio(track))
+        setQueue(radioFor(track))
     }
+
+    private val spotifyConnected get() = sessionManager.isSpotifyConnected.value
+
+    private fun radioFor(track: Track): Queue =
+        if (spotifyConnected) SpotifyRadioQueue(track) { musicRepository.get().getSimilarTracks(it).getOrNull().orEmpty() }
+        else YouTubeQueue.radio(track)
 
     private fun observeRadioChips(queue: Queue) {
         radioChipsJob?.cancel()
@@ -248,7 +259,7 @@ class QueueManager @Inject constructor(
         dynamicRefreshJob?.cancel()
         dynamicRefreshJob = scope.launch {
             try {
-                val radioQueue = YouTubeQueue.radio(track)
+                val radioQueue = radioFor(track)
                 val status = withContext(Dispatchers.IO) {
                     radioQueue.getInitialStatus()
                 }
@@ -284,7 +295,7 @@ class QueueManager @Inject constructor(
         }
     }
 
-    fun next() {
+    override fun next() {
         if (currentQueue.isEmpty()) return
 
         val newIndex = _currentIndex.value + 1
@@ -322,7 +333,7 @@ class QueueManager @Inject constructor(
         
         scope.launch {
             try {
-                val radioQueue = YouTubeQueue.radio(seedTrack)
+                val radioQueue = radioFor(seedTrack)
                 val status = radioQueue.getInitialStatus()
                 val similarTracks = status.items.filter { newTrack -> 
                     currentQueue.none { it.id == newTrack.id } && newTrack.id != seedTrack.id 
@@ -341,7 +352,7 @@ class QueueManager @Inject constructor(
         }
     }
 
-    fun previous(forcePrevious: Boolean = false) {
+    override fun previous(forcePrevious: Boolean) {
         if (currentQueue.isEmpty()) return
 
         val newIndex = _currentIndex.value - 1
@@ -406,7 +417,8 @@ class QueueManager @Inject constructor(
             try {
                 val newTracks = queue.nextPage()
                 if (newTracks.isNotEmpty()) {
-                    appendTracks(newTracks)
+                    // The queue can have been started before Spotify was connected.
+                    appendTracks(newTracks.strictSpotifyOnly(spotifyConnected))
                 }
             } catch (e: Exception) {
                 Log.e("QueueManager", "Failed to fetch next page of queue", e)
@@ -448,7 +460,7 @@ class QueueManager @Inject constructor(
         Log.d("PlaybackDebug", "  Repeat Mode = ${_repeatMode.value}")
     }
 
-    fun onMediaItemTransition(index: Int) {
+    override fun onMediaItemTransition(index: Int) {
         if (index in currentQueue.indices && index != _currentIndex.value) {
             _currentIndex.value = index
             updateState()
@@ -516,6 +528,23 @@ class QueueManager @Inject constructor(
         }
         _queueState.value = currentQueue.toList()
         debugLog()
+    }
+
+    fun moveTrack(fromIndex: Int, toIndex: Int) {
+        if (fromIndex == toIndex || fromIndex !in currentQueue.indices || toIndex !in currentQueue.indices) return
+        currentQueue.add(toIndex, currentQueue.removeAt(fromIndex))
+        if (!_shuffleModeEnabled.value) {
+            originalQueue.clear()
+            originalQueue.addAll(currentQueue)
+        }
+        val current = _currentIndex.value
+        _currentIndex.value = when {
+            current == fromIndex -> toIndex
+            current in (fromIndex + 1)..toIndex -> current - 1
+            current in toIndex until fromIndex -> current + 1
+            else -> current
+        }
+        updateState()
     }
 
     fun removeTrackAt(index: Int) {

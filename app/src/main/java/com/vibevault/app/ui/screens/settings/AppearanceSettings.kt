@@ -13,6 +13,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
@@ -32,8 +33,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -55,8 +54,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.vibevault.app.R
+import com.vibevault.app.constants.AnimatedCoverArtKey
 import com.vibevault.app.constants.AppleMusicLyricsBlurKey
-import com.vibevault.app.constants.CropAlbumArtKey
 import com.vibevault.app.constants.DynamicThemeKey
 import com.vibevault.app.constants.EnableHighRefreshRateKey
 import com.vibevault.app.constants.FloatingNavBarKey
@@ -75,14 +74,18 @@ import com.vibevault.app.constants.SliderStyle
 import com.vibevault.app.constants.SliderStyleKey
 import com.vibevault.app.constants.SquigglySliderKey
 import com.vibevault.app.constants.SwipeSensitivityKey
+import com.vibevault.app.constants.TrackTransitionStyle
+import com.vibevault.app.constants.TrackTransitionStyleKey
 import com.vibevault.app.constants.UseMinimalisticPlayerDesignKey
 import com.vibevault.app.constants.UseNewPlayerDesignKey
 import com.vibevault.app.ui.components.DefaultDialog
 import com.vibevault.app.ui.components.EnumDialog
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.Material3SettingsGroup
 import com.vibevault.app.ui.components.Material3SettingsItem
 import com.vibevault.app.ui.components.ObsidianSlider
 import com.vibevault.app.ui.components.PlayerSliderTrack
+import com.vibevault.app.ui.components.SettingsSwitch
 import com.vibevault.app.ui.components.SquigglySlider
 import com.vibevault.app.ui.components.WavySlider
 import com.vibevault.app.ui.theme.DefaultThemeColor
@@ -150,9 +153,13 @@ fun AppearanceSettings(
         LiquidGlassKey,
         defaultValue = true
     )
-    val (cropAlbumArt, onCropAlbumArtChange) = rememberPreference(
-        CropAlbumArtKey,
-        defaultValue = false
+    val (animatedCoverArt, onAnimatedCoverArtChange) = rememberPreference(
+        AnimatedCoverArtKey,
+        defaultValue = true
+    )
+    val (trackTransitionStyle, onTrackTransitionStyleChange) = rememberEnumPreference(
+        TrackTransitionStyleKey,
+        defaultValue = TrackTransitionStyle.SKETCH
     )
     val (playerBackground, onPlayerBackgroundChange) = rememberEnumPreference(
         PlayerBackgroundStyleKey,
@@ -193,15 +200,9 @@ fun AppearanceSettings(
         defaultValue = true
     )
 
-    val availableBackgroundStyles = PlayerBackgroundStyle.entries.filter {
-        it != PlayerBackgroundStyle.BLUR || Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-    }
-    val availableMiniPlayerBackgroundStyles = availableBackgroundStyles.filter {
-        it != PlayerBackgroundStyle.APPLE_MUSIC
-    }
-
     var showPlayerBackgroundDialog by rememberSaveable { mutableStateOf(false) }
     var showMiniPlayerBackgroundDialog by rememberSaveable { mutableStateOf(false) }
+    var showTrackTransitionDialog by rememberSaveable { mutableStateOf(false) }
     var showSliderOptionDialog by rememberSaveable { mutableStateOf(false) }
     var showSensitivityDialog by rememberSaveable { mutableStateOf(false) }
     var showObsidianLyricsStyleDialog by rememberSaveable { mutableStateOf(false) }
@@ -229,19 +230,8 @@ fun AppearanceSettings(
             },
             title = stringResource(R.string.player_background_style),
             current = playerBackground,
-            values = availableBackgroundStyles,
-            valueText = {
-                when (it) {
-                    PlayerBackgroundStyle.DEFAULT -> stringResource(R.string.follow_theme)
-                    PlayerBackgroundStyle.GRADIENT -> stringResource(R.string.gradient)
-                    PlayerBackgroundStyle.BLUR -> stringResource(R.string.player_background_blur)
-                    PlayerBackgroundStyle.BLUR_GRADIENT -> stringResource(R.string.blur_gradient)
-                    PlayerBackgroundStyle.GLOW -> stringResource(R.string.glow)
-                    PlayerBackgroundStyle.GLOW_ANIMATED -> stringResource(R.string.glow_animated)
-                    PlayerBackgroundStyle.APPLE_MUSIC -> stringResource(R.string.apple_music)
-                    PlayerBackgroundStyle.LIVE_MESH -> stringResource(R.string.live_mesh)
-                }
-            }
+            values = PlayerBackgroundStyle.entries,
+            valueText = { playerBackgroundLabel(it) }
         )
     }
 
@@ -254,19 +244,22 @@ fun AppearanceSettings(
             },
             title = stringResource(R.string.miniplayer_background_style),
             current = miniPlayerBackground,
-            values = availableMiniPlayerBackgroundStyles,
-            valueText = {
-                when (it) {
-                    PlayerBackgroundStyle.DEFAULT -> stringResource(R.string.follow_theme)
-                    PlayerBackgroundStyle.GRADIENT -> stringResource(R.string.gradient)
-                    PlayerBackgroundStyle.BLUR -> stringResource(R.string.player_background_blur)
-                    PlayerBackgroundStyle.BLUR_GRADIENT -> stringResource(R.string.blur_gradient)
-                    PlayerBackgroundStyle.GLOW -> stringResource(R.string.glow)
-                    PlayerBackgroundStyle.GLOW_ANIMATED -> stringResource(R.string.glow_animated)
-                    PlayerBackgroundStyle.LIVE_MESH -> stringResource(R.string.live_mesh)
-                    else -> ""
-                }
-            }
+            values = PlayerBackgroundStyle.entries,
+            valueText = { playerBackgroundLabel(it) }
+        )
+    }
+
+    if (showTrackTransitionDialog) {
+        EnumDialog(
+            onDismiss = { showTrackTransitionDialog = false },
+            onSelect = {
+                onTrackTransitionStyleChange(it)
+                showTrackTransitionDialog = false
+            },
+            title = stringResource(R.string.track_transition),
+            current = trackTransitionStyle,
+            values = TrackTransitionStyle.entries,
+            valueText = { it.label }
         )
     }
 
@@ -549,7 +542,10 @@ fun AppearanceSettings(
         }
     ) { innerPadding ->
         LazyColumn(
-            contentPadding = innerPadding,
+            contentPadding = PaddingValues(
+                top = innerPadding.calculateTopPadding(),
+                bottom = LocalBottomBarPadding.current + 16.dp
+            ),
             modifier = Modifier
                 .fillMaxSize()
                 .padding(horizontal = 16.dp),
@@ -572,18 +568,9 @@ fun AppearanceSettings(
                                 title = { Text(stringResource(R.string.enable_high_refresh_rate)) },
                                 description = { Text(stringResource(R.string.enable_high_refresh_rate_desc)) },
                                 trailingContent = {
-                                    Switch(
+                                    SettingsSwitch(
                                         checked = enableHighRefreshRate,
-                                        onCheckedChange = onEnableHighRefreshRateChange,
-                                        thumbContent = {
-                                            Icon(
-                                                painter = painterResource(
-                                                    id = if (enableHighRefreshRate) R.drawable.check else R.drawable.close
-                                                ),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(SwitchDefaults.IconSize)
-                                            )
-                                        }
+                                        onCheckedChange = onEnableHighRefreshRateChange
                                     )
                                 },
                                 onClick = { onEnableHighRefreshRateChange(!enableHighRefreshRate) },
@@ -597,18 +584,9 @@ fun AppearanceSettings(
                                     icon = painterResource(R.drawable.palette),
                                     title = { Text(stringResource(R.string.enable_dynamic_theme)) },
                                     trailingContent = {
-                                        Switch(
+                                        SettingsSwitch(
                                             checked = dynamicTheme,
-                                            onCheckedChange = onDynamicThemeChange,
-                                            thumbContent = {
-                                                Icon(
-                                                    painter = painterResource(
-                                                        id = if (dynamicTheme) R.drawable.check else R.drawable.close
-                                                    ),
-                                                    contentDescription = null,
-                                                    modifier = Modifier.size(SwitchDefaults.IconSize)
-                                                )
-                                            }
+                                            onCheckedChange = onDynamicThemeChange
                                         )
                                     },
                                     onClick = { onDynamicThemeChange(!dynamicTheme) },
@@ -628,18 +606,9 @@ fun AppearanceSettings(
                                 title = { Text(stringResource(R.string.reduce_dynamic_blur)) },
                                 description = { Text(stringResource(R.string.reduce_dynamic_blur_subtitle)) },
                                 trailingContent = {
-                                    Switch(
+                                    SettingsSwitch(
                                         checked = reduceDynamicBlur,
-                                        onCheckedChange = onReduceDynamicBlurChange,
-                                        thumbContent = {
-                                            Icon(
-                                                painter = painterResource(
-                                                    id = if (reduceDynamicBlur) R.drawable.check else R.drawable.close
-                                                ),
-                                                contentDescription = null,
-                                                modifier = Modifier.size(SwitchDefaults.IconSize)
-                                            )
-                                        }
+                                        onCheckedChange = onReduceDynamicBlurChange
                                     )
                                 },
                                 onClick = { onReduceDynamicBlurChange(!reduceDynamicBlur) },
@@ -659,18 +628,7 @@ fun AppearanceSettings(
                             icon = painterResource(R.drawable.palette),
                             title = { Text(stringResource(R.string.miniplayer_background_style)) },
                             description = {
-                                Text(
-                                    when (miniPlayerBackground) {
-                                        PlayerBackgroundStyle.DEFAULT -> stringResource(R.string.follow_theme)
-                                        PlayerBackgroundStyle.GRADIENT -> stringResource(R.string.gradient)
-                                        PlayerBackgroundStyle.BLUR -> stringResource(R.string.player_background_blur)
-                                        PlayerBackgroundStyle.BLUR_GRADIENT -> stringResource(R.string.blur_gradient)
-                                        PlayerBackgroundStyle.GLOW -> stringResource(R.string.glow)
-                                        PlayerBackgroundStyle.GLOW_ANIMATED -> stringResource(R.string.glow_animated)
-                                        PlayerBackgroundStyle.LIVE_MESH -> stringResource(R.string.live_mesh)
-                                        else -> stringResource(R.string.follow_theme)
-                                    }
-                                )
+                                Text(playerBackgroundLabel(miniPlayerBackground))
                             },
                             onClick = { showMiniPlayerBackgroundDialog = true },
                             isExpressive = true
@@ -701,20 +659,11 @@ fun AppearanceSettings(
                             icon = painterResource(R.drawable.home_outlined),
                             title = { Text("Spotify home screen") },
                             trailingContent = {
-                                Switch(
+                                SettingsSwitch(
                                     checked = isSpotifyHomeEnabled,
                                     onCheckedChange = { enabled ->
                                         onHomeLayoutModeChange(
                                             if (enabled) HomeLayoutMode.SPOTIFY.value else HomeLayoutMode.REFINED.value
-                                        )
-                                    },
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (isSpotifyHomeEnabled) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
                                         )
                                     }
                                 )
@@ -732,19 +681,10 @@ fun AppearanceSettings(
                             enabled = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !com.vibevault.app.ui.theme.rememberReduceMotion(),
                             trailingContent = {
                                 val supported = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !com.vibevault.app.ui.theme.rememberReduceMotion()
-                                Switch(
+                                SettingsSwitch(
                                     checked = liquidGlassEnabled && supported,
                                     enabled = supported,
-                                    onCheckedChange = onLiquidGlassChange,
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (liquidGlassEnabled && supported) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
+                                    onCheckedChange = onLiquidGlassChange
                                 )
                             },
                             onClick = { onLiquidGlassChange(!liquidGlassEnabled) },
@@ -754,18 +694,9 @@ fun AppearanceSettings(
                             icon = painterResource(R.drawable.palette),
                             title = { Text(stringResource(R.string.new_player_design)) },
                             trailingContent = {
-                                Switch(
+                                SettingsSwitch(
                                     checked = useNewPlayerDesign,
-                                    onCheckedChange = toggleNewPlayerDesign,
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (useNewPlayerDesign) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
+                                    onCheckedChange = toggleNewPlayerDesign
                                 )
                             },
                             onClick = { toggleNewPlayerDesign(!useNewPlayerDesign) },
@@ -776,18 +707,9 @@ fun AppearanceSettings(
                             title = { Text(stringResource(R.string.minimalistic_player_design)) },
                             description = { Text(stringResource(R.string.minimalistic_player_design_desc)) },
                             trailingContent = {
-                                Switch(
+                                SettingsSwitch(
                                     checked = useMinimalisticPlayerDesign,
-                                    onCheckedChange = toggleMinimalisticPlayerDesign,
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (useMinimalisticPlayerDesign) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
+                                    onCheckedChange = toggleMinimalisticPlayerDesign
                                 )
                             },
                             onClick = { toggleMinimalisticPlayerDesign(!useMinimalisticPlayerDesign) },
@@ -798,41 +720,30 @@ fun AppearanceSettings(
                             icon = painterResource(R.drawable.gradient),
                             title = { Text(stringResource(R.string.player_background_style)) },
                             description = {
-                                Text(
-                                    when (playerBackground) {
-                                        PlayerBackgroundStyle.DEFAULT -> stringResource(R.string.follow_theme)
-                                        PlayerBackgroundStyle.GRADIENT -> stringResource(R.string.gradient)
-                                        PlayerBackgroundStyle.BLUR -> stringResource(R.string.player_background_blur)
-                                        PlayerBackgroundStyle.BLUR_GRADIENT -> stringResource(R.string.blur_gradient)
-                                        PlayerBackgroundStyle.GLOW -> stringResource(R.string.glow)
-                                        PlayerBackgroundStyle.GLOW_ANIMATED -> stringResource(R.string.glow_animated)
-                                        PlayerBackgroundStyle.APPLE_MUSIC -> stringResource(R.string.apple_music)
-                                        PlayerBackgroundStyle.LIVE_MESH -> stringResource(R.string.live_mesh)
-                                    }
-                                )
+                                Text(playerBackgroundLabel(playerBackground))
                             },
                             onClick = { showPlayerBackgroundDialog = true },
                             isExpressive = true
                         ),
                         Material3SettingsItem(
                             icon = painterResource(R.drawable.image),
-                            title = { Text(stringResource(R.string.crop_album_art)) },
+                            title = { Text(stringResource(R.string.animated_cover_art)) },
+                            description = { Text(stringResource(R.string.animated_cover_art_desc)) },
                             trailingContent = {
-                                Switch(
-                                    checked = cropAlbumArt,
-                                    onCheckedChange = onCropAlbumArtChange,
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (cropAlbumArt) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
+                                SettingsSwitch(
+                                    checked = animatedCoverArt,
+                                    onCheckedChange = onAnimatedCoverArtChange
                                 )
                             },
-                            onClick = { onCropAlbumArtChange(!cropAlbumArt) },
+                            onClick = { onAnimatedCoverArtChange(!animatedCoverArt) },
+                            isExpressive = true,
+                            descriptionBelow = true
+                        ),
+                        Material3SettingsItem(
+                            icon = painterResource(R.drawable.shuffle),
+                            title = { Text(stringResource(R.string.track_transition)) },
+                            description = { Text(trackTransitionStyle.label) },
+                            onClick = { showTrackTransitionDialog = true },
                             isExpressive = true
                         ),
                         Material3SettingsItem(
@@ -870,18 +781,9 @@ fun AppearanceSettings(
                             icon = painterResource(R.drawable.lyrics),
                             title = { Text(stringResource(R.string.apple_music_lyrics_blur)) },
                             trailingContent = {
-                                Switch(
+                                SettingsSwitch(
                                     checked = appleMusicLyricsBlur,
-                                    onCheckedChange = onAppleMusicLyricsBlurChange,
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (appleMusicLyricsBlur) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
+                                    onCheckedChange = onAppleMusicLyricsBlurChange
                                 )
                             },
                             onClick = { onAppleMusicLyricsBlurChange(!appleMusicLyricsBlur) },
@@ -899,18 +801,9 @@ fun AppearanceSettings(
                             icon = painterResource(R.drawable.nav_bar),
                             title = { Text(stringResource(R.string.floating_navbar)) },
                             trailingContent = {
-                                Switch(
+                                SettingsSwitch(
                                     checked = floatingNavBar,
-                                    onCheckedChange = onFloatingNavBarChange,
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (floatingNavBar) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
+                                    onCheckedChange = onFloatingNavBarChange
                                 )
                             },
                             onClick = { onFloatingNavBarChange(!floatingNavBar) },
@@ -920,18 +813,9 @@ fun AppearanceSettings(
                             icon = painterResource(R.drawable.group),
                             title = { Text(stringResource(R.string.listen_together_in_top_bar)) },
                             trailingContent = {
-                                Switch(
+                                SettingsSwitch(
                                     checked = listenTogetherInTopBar,
-                                    onCheckedChange = onListenTogetherInTopBarChange,
-                                    thumbContent = {
-                                        Icon(
-                                            painter = painterResource(
-                                                id = if (listenTogetherInTopBar) R.drawable.check else R.drawable.close
-                                            ),
-                                            contentDescription = null,
-                                            modifier = Modifier.size(SwitchDefaults.IconSize)
-                                        )
-                                    }
+                                    onCheckedChange = onListenTogetherInTopBarChange
                                 )
                             },
                             onClick = { onListenTogetherInTopBarChange(!listenTogetherInTopBar) },
@@ -939,12 +823,19 @@ fun AppearanceSettings(
                         )
                     )
                 )
-
-                Spacer(modifier = Modifier.height(24.dp))
             }
         }
     }
 }
+
+@Composable
+private fun playerBackgroundLabel(style: PlayerBackgroundStyle): String = stringResource(
+    when (style) {
+        PlayerBackgroundStyle.DEFAULT -> R.string.follow_theme
+        PlayerBackgroundStyle.GLOW_ANIMATED -> R.string.glow_animated
+        PlayerBackgroundStyle.LIVE_MESH -> R.string.live_mesh
+    }
+)
 
 enum class DarkMode {
     ON,

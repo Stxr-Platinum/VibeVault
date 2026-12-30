@@ -18,6 +18,7 @@ import com.google.common.util.concurrent.Futures
 import com.google.common.util.concurrent.ListenableFuture
 import com.vibevault.app.domain.repository.MusicRepository
 import com.vibevault.app.player.media.StreamResolver
+import com.vibevault.app.player.media.StreamSourceChangedException
 import dagger.hilt.android.AndroidEntryPoint
 import androidx.media3.common.Player
 import kotlinx.coroutines.CoroutineScope
@@ -113,6 +114,19 @@ class PlaybackService : MediaLibraryService() {
     @Inject
     lateinit var playerMediaSourceFactory: androidx.media3.exoplayer.source.MediaSource.Factory
 
+    @Inject
+    lateinit var webEngine: com.vibevault.app.data.spotify.WebPlaybackEngine
+
+    @Inject
+    lateinit var spotifyRuntime: com.vibevault.app.data.spotify.MyspotiRuntime
+
+    private lateinit var webSessionPlayer: WebSessionPlayer
+    private val webWakeLock by lazy {
+        getSystemService(android.os.PowerManager::class.java)
+            .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "vibevault:web-player")
+            .apply { setReferenceCounted(false) }
+    }
+
     private var crossfadeEnabled = false
     private var crossfadeDuration = 5000f // ms
     private var crossfadeGapless = true
@@ -125,6 +139,11 @@ class PlaybackService : MediaLibraryService() {
     private var fadingAudioProcessor: com.vibevault.app.player.audio.CustomEqualizerAudioProcessor? = null
     private var crossfadeTriggerJob: Job? = null
     private var crossfadeJob: Job? = null
+    private var crossfadeVolume = 1f
+
+    private val skipDebouncer = SkipDebouncer()
+    private val recoveryPolicy = PlaybackRecoveryPolicy()
+    private var stallWatchdogJob: Job? = null
 
     private var mediaLibrarySession: MediaLibrarySession? = null
     @Volatile
@@ -351,6 +370,7 @@ class PlaybackService : MediaLibraryService() {
             else -> player.nextMediaItemIndex
         }
         if (targetIndex == androidx.media3.common.C.INDEX_UNSET || targetIndex < 0 || targetIndex >= player.mediaItemCount) return
+        if (webEngine.handles(queueManager.queueState.value.getOrNull(targetIndex))) return
 
         val secPlayer = createExoPlayer()
         secondaryPlayer = secPlayer
@@ -404,6 +424,7 @@ class PlaybackService : MediaLibraryService() {
         nextPlayer.addListener(servicePlayerListener)
         nextPlayer.addListener(sleepTimer)
         sleepTimer.player = player
+        updateStallWatchdog()
 
         try {
             mediaLibrarySession?.player = player
@@ -412,11 +433,12 @@ class PlaybackService : MediaLibraryService() {
         }
 
         crossfadeJob?.cancel()
+        crossfadeVolume = currentPlayer.volume
         crossfadeJob = serviceScope.launch(Dispatchers.Main) {
             val duration = crossfadeDuration.toLong().coerceAtLeast(500L)
             val steps = 25
             val stepTime = duration / steps
-            val startVolume = try { fadingPlayer?.volume ?: 1f } catch (e: Exception) { 1f }
+            val startVolume = crossfadeVolume
 
             // Wait until new player is actually producing audio before fading out old track
             var waitCount = 0
@@ -424,6 +446,8 @@ class PlaybackService : MediaLibraryService() {
                 delay(100)
                 waitCount++
             }
+            // The new player moved to its track before it had listeners, so the queue has not heard of it yet.
+            servicePlayerListener.onMediaItemTransition(player.currentMediaItem, Player.MEDIA_ITEM_TRANSITION_REASON_AUTO)
 
             for (i in 0..steps) {
                 if (!isActive) break
@@ -452,6 +476,14 @@ class PlaybackService : MediaLibraryService() {
                 cleanupCrossfade()
             }
         }
+    }
+
+    private fun finishCrossfadeNow() {
+        crossfadeTriggerJob?.cancel()
+        crossfadeJob?.cancel()
+        if (!isCrossfading) return
+        player.volume = crossfadeVolume
+        cleanupCrossfade()
     }
 
     private fun cleanupCrossfade() {
@@ -513,6 +545,7 @@ class PlaybackService : MediaLibraryService() {
     private fun startCrossfadeToIndex(targetIndex: Int) {
         if (isCrossfading || secondaryPlayer != null) return
         if (targetIndex < 0 || targetIndex >= player.mediaItemCount) return
+        if (webEngine.handles(queueManager.queueState.value.getOrNull(targetIndex))) return
 
         val secPlayer = createExoPlayer()
         secondaryPlayer = secPlayer
@@ -539,7 +572,9 @@ class PlaybackService : MediaLibraryService() {
         override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
             Log.e("PlaybackService", "[ExoPlayerError] code=${error.errorCode} (${error.errorCodeName}): ${error.message}", error)
             com.vibevault.app.data.stats.ListeningRecorder.onStopped()
-            handlePlaybackError(error)
+            // A Spotify song loaded before Spotify was connected: it goes on in the web player.
+            if (playOnWeb(queueManager.currentTrack.value, player.currentPosition.coerceAtLeast(0L))) return
+            recoverPlayback(error)
         }
 
         override fun onPlaybackStateChanged(playbackState: Int) {
@@ -551,11 +586,13 @@ class PlaybackService : MediaLibraryService() {
                 else -> "UNKNOWN($playbackState)"
             }
             Log.d("PlaybackService", "[PlaybackState] state=$stateName, playWhenReady=${player.playWhenReady}, item=${player.currentMediaItem?.mediaId}")
+            updateStallWatchdog()
 
             if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                 com.vibevault.app.data.stats.ListeningRecorder.onStopped()
             }
-            if (playbackState == Player.STATE_ENDED) {
+            // An emptied ExoPlayer reports the end as well while the web player has the queue.
+            if (playbackState == Player.STATE_ENDED && !webEngine.isActive) {
                 val previousIndex = queueManager.currentIndex.value
                 queueManager.next()
                 val nextIndex = queueManager.currentIndex.value
@@ -581,7 +618,8 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
-            if (playWhenReady) {
+            updateStallWatchdog()
+            if (playWhenReady && !webEngine.isActive) {
                 requestAudioFocus()
                 scheduleCrossfade()
             }
@@ -593,6 +631,7 @@ class PlaybackService : MediaLibraryService() {
             reason: Int
         ) {
             if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                updateStallWatchdog()
                 scheduleCrossfade()
             }
         }
@@ -642,6 +681,8 @@ class PlaybackService : MediaLibraryService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            updateStallWatchdog()
+            if (mediaItem == null) return
             scheduleCrossfade()
             val playerIndex = player.currentMediaItemIndex
             val queue = queueManager.queueState.value
@@ -653,6 +694,7 @@ class PlaybackService : MediaLibraryService() {
             }
             if (resolvedIndex >= 0) {
                 queueManager.onMediaItemTransition(resolvedIndex)
+                if (playOnWeb(queue[resolvedIndex])) return
             }
             if (mediaItem != null) {
                 val cleanId = cleanTransitionId ?: mediaItem.mediaId
@@ -734,6 +776,10 @@ class PlaybackService : MediaLibraryService() {
     companion object {
         var instance: PlaybackService? = null
             private set
+
+        private const val STALL_TIMEOUT_MS = 10_000L
+        // Renewed while a song plays, so a missed pause cannot hold it for long.
+        private const val WEB_WAKE_LOCK_MS = 600_000L
     }
 
     private fun isAutoController(controller: MediaSession.ControllerInfo): Boolean {
@@ -789,9 +835,114 @@ class PlaybackService : MediaLibraryService() {
         return emptyList()
     }
 
+    private fun savedPositionFor(track: Track): Long {
+        val saved = sessionManager.lastPlayedPositionMs.coerceAtLeast(0L)
+        return if (track.durationMs > 0 && saved >= track.durationMs - 2000L) 0L else saved
+    }
+
+    /** Hands [track] to the web player when it is Spotify's to play; the session follows it at once. */
+    private fun playOnWeb(track: Track?, positionMs: Long = 0L): Boolean {
+        if (track == null || !webEngine.handles(track)) return false
+        if (player.playWhenReady) webEngine.play(track, positionMs) else webEngine.prepare(track, positionMs)
+        followWebEngine(active = true)
+        return true
+    }
+
+    /** Restores the queue's current song in the web player when it belongs there. */
+    private fun restoreOnWeb(autoPlay: Boolean): Boolean {
+        val track = queueManager.currentTrack.value ?: return false
+        if (!webEngine.handles(track)) return false
+        if (!webEngine.isActive) webEngine.prepare(track, savedPositionFor(track))
+        if (autoPlay) webEngine.resume()
+        followWebEngine(active = true)
+        return true
+    }
+
+    /**
+     * Gives the media session to whichever player is in use. ExoPlayer is emptied while the web
+     * player has it, so that it neither plays nor reports anything of its own.
+     */
+    private fun followWebEngine(active: Boolean) {
+        val session = mediaLibrarySession ?: return
+        val target: Player = if (active) webSessionPlayer else player
+        if (session.player === target) return
+        if (active) finishCrossfadeNow()
+        session.player = target
+        sleepTimer.player = target
+        if (active) {
+            wasPlayingBeforeAudioFocusLoss = false
+            // The page asks for the audio focus itself.
+            abandonAudioFocus()
+            player.stop()
+            player.clearMediaItems()
+        }
+    }
+
+    /** Puts the app's queue in ExoPlayer after the web player let go of it. */
+    private fun loadQueueInExo(play: Boolean, positionMs: Long) {
+        followWebEngine(active = false)
+        val queue = queueManager.queueState.value
+        if (queue.isEmpty()) return
+        val index = queueManager.currentIndex.value.coerceIn(queue.indices)
+        player.setMediaItems(queue.map { it.toMediaItem(path = "track", isGrid = false) }, index, positionMs)
+        player.playlistMetadata = MediaMetadata.Builder().setTitle("Playback Queue").build()
+        player.prepare()
+        player.playWhenReady = play
+    }
+
+    private fun observeWebEngine() {
+        val main = Dispatchers.Main.immediate
+        serviceScope.launch(main) {
+            webEngine.state.map { it.track?.id }.distinctUntilChanged().collect { id ->
+                followWebEngine(active = id != null)
+                val track = webEngine.state.value.track
+                if (track != null) {
+                    sessionManager.lastPlayedTrack = track
+                    if (queueManager.queueState.value.size - queueManager.currentIndex.value <= 5) queueManager.fetchNextPage()
+                }
+            }
+        }
+        serviceScope.launch(main) { webEngine.handBack.collect { loadQueueInExo(play = true, positionMs = 0L) } }
+        serviceScope.launch(main) {
+            var wasConnected = false
+            sessionManager.isSpotifyConnected.collect { connected ->
+                val track = queueManager.currentTrack.value
+                if (connected) {
+                    webEngine.warmUp()
+                } else if (wasConnected && track != null && player.mediaItemCount == 0) {
+                    loadQueueInExo(play = false, positionMs = savedPositionFor(track))
+                }
+                wasConnected = connected
+            }
+        }
+        // The page plays outside ExoPlayer, so its wake lock and headphone handling do not apply.
+        serviceScope.launch(main) {
+            webEngine.state.map { it.playWhenReady }.distinctUntilChanged().collectLatest { playing ->
+                if (!playing) return@collectLatest
+                try {
+                    while (true) {
+                        webWakeLock.acquire(WEB_WAKE_LOCK_MS)
+                        delay(WEB_WAKE_LOCK_MS / 2)
+                    }
+                } finally {
+                    if (webWakeLock.isHeld) webWakeLock.release()
+                }
+            }
+        }
+        androidx.core.content.ContextCompat.registerReceiver(
+            this, noisyReceiver, android.content.IntentFilter(android.media.AudioManager.ACTION_AUDIO_BECOMING_NOISY),
+            androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED,
+        )
+    }
+
+    private val noisyReceiver = object : android.content.BroadcastReceiver() {
+        override fun onReceive(context: android.content.Context, intent: Intent) = webEngine.pause()
+    }
+
     private fun ensureQueueRestored(autoPlay: Boolean = false) {
         serviceScope.launch(Dispatchers.Main) {
             try {
+                if (restoreOnWeb(autoPlay)) return@launch
                 if (player.mediaItemCount > 0) {
                     if (autoPlay && !player.isPlaying) {
                         requestAudioFocus()
@@ -805,15 +956,11 @@ class PlaybackService : MediaLibraryService() {
                 }
 
                 val tracks = restoreQueueInternal()
+                if (restoreOnWeb(autoPlay)) return@launch
                 if (tracks.isNotEmpty()) {
                     val targetIndex = queueManager.currentIndex.value.coerceIn(0, tracks.size - 1)
-                    val rawPos = sessionManager.lastPlayedPositionMs.coerceAtLeast(0L)
                     val curr = tracks[targetIndex]
-                    val safePos = if (curr.durationMs > 0 && rawPos >= curr.durationMs - 2000L) {
-                        0L
-                    } else {
-                        rawPos
-                    }
+                    val safePos = savedPositionFor(curr)
 
                     val mediaItems = tracks.map { it.toMediaItem(path = "track", isGrid = false) }
 
@@ -855,11 +1002,14 @@ class PlaybackService : MediaLibraryService() {
 
                 if (player.mediaItemCount == 0) {
                     val tracks = restoreQueueInternal()
+                    if (restoreOnWeb(autoPlay)) {
+                        mediaLibrarySession?.let { refreshAndroidAutoBrowseTree(it) }
+                        return@withContext
+                    }
                     if (tracks.isNotEmpty()) {
                         val targetIndex = queueManager.currentIndex.value.coerceIn(0, tracks.size - 1)
-                        val rawPos = sessionManager.lastPlayedPositionMs.coerceAtLeast(0L)
                         val curr = tracks[targetIndex]
-                        val safePos = if (curr.durationMs > 0 && rawPos >= curr.durationMs - 2000L) 0L else rawPos
+                        val safePos = savedPositionFor(curr)
 
                         val mediaItems = tracks.map { it.toMediaItem(path = "track", isGrid = false) }
 
@@ -939,6 +1089,7 @@ class PlaybackService : MediaLibraryService() {
                     Log.d("PlaybackService", "Android Auto ($reason): Already playing.")
                     return@launch
                 }
+                if (restoreOnWeb(autoPlay = true)) return@launch
 
                 requestAudioFocus()
 
@@ -1031,6 +1182,8 @@ class PlaybackService : MediaLibraryService() {
         serviceScope.launch(Dispatchers.Main) {
             queueManager.queueState.collect { queue ->
                 if (queue.isEmpty() || isServiceDestroyed) return@collect
+                // The web player has this song, or is about to; ExoPlayer gets the queue when it takes over.
+                if (webEngine.isActive || webEngine.handles(queueManager.currentTrack.value)) return@collect
                 val currentIds = (0 until player.mediaItemCount).map {
                     player.getMediaItemAt(it).mediaId.split("/").lastOrNull() ?: ""
                 }
@@ -1055,6 +1208,11 @@ class PlaybackService : MediaLibraryService() {
                     } else if (currentIds.size < queueIds.size && currentIds == queueIds.take(currentIds.size)) {
                         val itemsToAdd = mediaItems.drop(currentIds.size)
                         player.addMediaItems(itemsToAdd)
+                        // The queue moved on into the new items (end of queue, no UI alive to follow it).
+                        if (targetIndex >= currentIds.size) {
+                            player.seekTo(targetIndex, 0L)
+                            player.prepare()
+                        }
                         Log.d("PlaybackService", "Appended ${itemsToAdd.size} new tracks from QueueManager to ExoPlayer")
                     } else if (currentExoId == targetId && player.playbackState != Player.STATE_IDLE && player.playerError == null) {
                         // Mirror vivi-music: active track is unchanged, so splice surrounding items
@@ -1233,12 +1391,11 @@ class PlaybackService : MediaLibraryService() {
                             val restored = restoreQueueInternal()
                             if (restored.isNotEmpty()) {
                                 val targetIndex = queueManager.currentIndex.value.coerceIn(0, restored.size - 1)
-                                val targetPos = sessionManager.lastPlayedPositionMs.coerceAtLeast(0L)
                                 val curr = restored[targetIndex]
-                                val safePos = if (curr.durationMs > 0 && targetPos >= curr.durationMs - 2000L) 0L else targetPos
+                                val safePos = savedPositionFor(curr)
                                 val mediaItems = restored.map { it.toMediaItem(path = "track", isGrid = false) }
                                 withContext(Dispatchers.Main) {
-                                    if (!isServiceDestroyed) {
+                                    if (!isServiceDestroyed && !restoreOnWeb(autoPlay = isAuto)) {
                                         streamResolver.preResolve(curr.id, curr.title, curr.artist, curr.durationMs)
                                         player.setMediaItems(mediaItems, targetIndex, safePos)
                                         player.prepare()
@@ -1589,6 +1746,8 @@ class PlaybackService : MediaLibraryService() {
                         withContext(Dispatchers.Main) {
                             if (!isServiceDestroyed) {
                                 queueManager.setQueue(domainTracks, targetIndex)
+                                // Before Media3 hands these items to the session's player.
+                                domainTracks.getOrNull(targetIndex)?.let { if (webEngine.play(it)) followWebEngine(active = true) }
                             }
                         }
 
@@ -1676,27 +1835,20 @@ class PlaybackService : MediaLibraryService() {
                 playerCommand: Int
             ): Int {
                 if (isServiceDestroyed) return SessionResult.RESULT_ERROR_INVALID_STATE
-                when (playerCommand) {
-                    Player.COMMAND_SEEK_TO_NEXT,
-                    Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> {
-                        serviceScope.launch(Dispatchers.Main) {
-                            if (!isServiceDestroyed && !manualSkipNextWithCrossfade()) {
-                                queueManager.next()
-                            }
-                        }
-                        return SessionResult.RESULT_SUCCESS
-                    }
-                    Player.COMMAND_SEEK_TO_PREVIOUS,
-                    Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> {
-                        serviceScope.launch(Dispatchers.Main) {
-                            if (!isServiceDestroyed && !manualSkipToPreviousWithCrossfade()) {
-                                queueManager.previous()
-                            }
-                        }
-                        return SessionResult.RESULT_SUCCESS
+                val forward = when (playerCommand) {
+                    Player.COMMAND_SEEK_TO_NEXT, Player.COMMAND_SEEK_TO_NEXT_MEDIA_ITEM -> true
+                    Player.COMMAND_SEEK_TO_PREVIOUS, Player.COMMAND_SEEK_TO_PREVIOUS_MEDIA_ITEM -> false
+                    else -> return super.onPlayerCommandRequest(session, controller, playerCommand)
+                }
+                // The web player's own skip debounces and moves the queue.
+                if (webEngine.isActive) return SessionResult.RESULT_SUCCESS
+                if (skipDebouncer.tryAccept(forward)) {
+                    serviceScope.launch(Dispatchers.Main) {
+                        if (!isServiceDestroyed) skipTrack(forward)
                     }
                 }
-                return super.onPlayerCommandRequest(session, controller, playerCommand)
+                // Not RESULT_SUCCESS: that makes Media3 run its own seek on top of this one.
+                return SessionResult.RESULT_INFO_SKIPPED
             }
 
             override fun onCustomCommand(
@@ -1711,7 +1863,7 @@ class PlaybackService : MediaLibraryService() {
                 return when (customAction.customAction) {
                     "com.vibevault.LIKE" -> {
                         val trackId = args.getString("trackId")
-                            ?: player.currentMediaItem?.mediaId?.split("/")?.lastOrNull()
+                            ?: session.player.currentMediaItem?.mediaId?.split("/")?.lastOrNull()
                         if (trackId == null) {
                             Futures.immediateFuture(SessionResult(SessionResult.RESULT_ERROR_BAD_VALUE))
                         } else {
@@ -1733,6 +1885,11 @@ class PlaybackService : MediaLibraryService() {
 
         mediaLibrarySession = MediaLibrarySession.Builder(this, player, callback)
             .build()
+
+        webSessionPlayer = WebSessionPlayer(mainLooper, webEngine, queueManager, CoroutineScope(serviceScope.coroutineContext + Dispatchers.Main.immediate))
+        webSessionPlayer.addListener(sleepTimer)
+        spotifyRuntime.start()
+        observeWebEngine()
     }
 
     override fun onGetSession(controllerInfo: MediaSession.ControllerInfo): MediaLibrarySession? {
@@ -1742,6 +1899,7 @@ class PlaybackService : MediaLibraryService() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         val stopMusicOnTaskClear = dataStore.get(StopMusicOnTaskClearKey, false)
         if (stopMusicOnTaskClear) {
+            webEngine.deactivate()
             player.stop()
             stopSelf()
             return
@@ -1754,7 +1912,9 @@ class PlaybackService : MediaLibraryService() {
 
     override fun onDestroy() {
         isServiceDestroyed = true
+        webEngine.deactivate()
         serviceScope.coroutineContext.cancelChildren()
+        runCatching { unregisterReceiver(noisyReceiver) }
         abandonAudioFocus()
         audioManager?.unregisterAudioDeviceCallback(audioDeviceCallback)
         releaseLoudnessEnhancer()
@@ -1766,11 +1926,9 @@ class PlaybackService : MediaLibraryService() {
         if (instance == this) {
             instance = null
         }
-        mediaLibrarySession?.run {
-            player.release()
-            release()
-            mediaLibrarySession = null
-        }
+        mediaLibrarySession?.release()
+        mediaLibrarySession = null
+        player.release()
         super.onDestroy()
     }
 
@@ -1798,37 +1956,112 @@ class PlaybackService : MediaLibraryService() {
             .build()
     }
 
-    private val retryCounts = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    /** Moves exactly one track, the player and the queue together. */
+    private fun skipTrack(forward: Boolean) {
+        if (if (forward) manualSkipNextWithCrossfade() else manualSkipToPreviousWithCrossfade()) return
 
-    private fun handlePlaybackError(error: androidx.media3.common.PlaybackException) {
-        val mediaItem = player.currentMediaItem ?: return
-        val mediaId = mediaItem.mediaId.ifBlank { return }
-
-        val retries = retryCounts.getOrDefault(mediaId, 0)
-        val autoSkip = dataStore.get(AutoSkipNextOnErrorKey, false)
-
-        if (retries >= 3 || autoSkip) {
-            Log.w("PlaybackService", "Max retries reached or autoSkipNextOnError enabled for $mediaId — advancing to next track.")
-            retryCounts.remove(mediaId)
-            serviceScope.launch(Dispatchers.Main) {
-                queueManager.next()
+        // The player is the reference: an in-app controller may already have moved the queue for this press.
+        val previousIndex = queueManager.currentIndex.value
+        val targetIndex = player.currentMediaItemIndex + if (forward) 1 else -1
+        if (player.mediaItemCount == queueManager.queueState.value.size && targetIndex in 0 until player.mediaItemCount) {
+            queueManager.playTrackAtIndex(targetIndex)
+        } else if (forward) {
+            queueManager.next()
+            // End of the queue: more tracks are being loaded, and the queue collector moves on to them.
+            if (queueManager.currentIndex.value == previousIndex &&
+                queueManager.repeatMode.value != Player.REPEAT_MODE_ALL
+            ) {
+                return
             }
-            return
+        } else {
+            queueManager.previous()
         }
 
-        retryCounts[mediaId] = retries + 1
-        Log.d("PlaybackService", "Attempting playback error recovery for $mediaId (retry ${retries + 1}/3)...")
-
-        serviceScope.launch(Dispatchers.Main) {
-            val currentPos = player.currentPosition.coerceAtLeast(0L)
-            val cleanId = mediaId.split("/").lastOrNull()?.trim() ?: mediaId
-
-            streamResolver.invalidateCacheForTrack(mediaId)
-            com.vibevault.app.data.youtube.YTPlayerUtils.forceRefreshForVideo(cleanId)
-
-            player.seekTo(currentPos)
+        val targetIdx = queueManager.currentIndex.value
+        if (targetIdx in 0 until player.mediaItemCount) {
+            player.seekTo(targetIdx, 0L)
             player.prepare()
-            player.play()
         }
+    }
+
+    private fun isOffline(): Boolean =
+        getSystemService(android.net.ConnectivityManager::class.java)?.activeNetwork == null
+
+    /** Runs only while the player buffers and wants to play; pauses cancel it and offline time does not count. */
+    private fun updateStallWatchdog() {
+        stallWatchdogJob?.cancel()
+        stallWatchdogJob = null
+        if (player.playbackState != Player.STATE_BUFFERING || !player.playWhenReady) return
+        stallWatchdogJob = serviceScope.launch(Dispatchers.Main) {
+            var stalledMs = 0L
+            while (stalledMs < STALL_TIMEOUT_MS) {
+                delay(1_000L)
+                stalledMs = if (isOffline()) 0L else stalledMs + 1_000L
+            }
+            Log.w("PlaybackService", "Stalled for ${STALL_TIMEOUT_MS}ms on ${player.currentMediaItem?.mediaId}")
+            recoverPlayback(error = null)
+        }
+    }
+
+    /**
+     * Reopens the current track on a fresh URL and an empty cache; [error] is null for a stall.
+     * Deliberately synchronous: controllers only see the player's final state, so a recovered error never
+     * reaches the UI, which would answer it by clearing the queue.
+     */
+    private fun recoverPlayback(error: androidx.media3.common.PlaybackException?) {
+        val mediaId = player.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() } ?: return
+        if (isOffline()) return
+
+        finishCrossfadeNow()
+        val index = player.currentMediaItemIndex
+        val positionMs = player.currentPosition.coerceAtLeast(0L)
+        val step = recoveryPolicy.nextStep(mediaId, positionMs)
+        Log.w("PlaybackService", "Recovering $mediaId at ${positionMs}ms: $step")
+
+        when (step) {
+            RecoveryStep.GIVE_UP -> {
+                if (dataStore.get(AutoSkipNextOnErrorKey, false)) {
+                    skipTrack(forward = true)
+                } else if (error == null) {
+                    player.pause()
+                    player.stop()
+                    android.widget.Toast.makeText(this, getString(R.string.playback_stalled), android.widget.Toast.LENGTH_LONG).show()
+                }
+                return
+            }
+            RecoveryStep.ORIGINAL_YOUTUBE -> {
+                streamResolver.rejectCurrentStream(mediaId)
+                streamResolver.forceOriginalYouTube(mediaId)
+            }
+            RecoveryStep.RETRY -> {
+                // After a source change the new stream is fine; only the old bytes have to go.
+                val sourceChanged = generateSequence<Throwable>(error) { it.cause }.any { it is StreamSourceChangedException }
+                if (!sourceChanged) streamResolver.rejectCurrentStream(mediaId)
+            }
+        }
+
+        reloadPlaylist(mediaId, index, positionMs)
+    }
+
+    /** Opens the current song again from the source [choose] sets for it, where it was. */
+    fun changeSource(choose: StreamResolver.(String) -> Unit) {
+        val mediaId = player.currentMediaItem?.mediaId?.takeIf { it.isNotBlank() } ?: return
+        finishCrossfadeNow()
+        val index = player.currentMediaItemIndex
+        val positionMs = player.currentPosition.coerceAtLeast(0L)
+        streamResolver.choose(mediaId)
+        reloadPlaylist(mediaId, index, positionMs)
+    }
+
+    private fun reloadPlaylist(mediaId: String, index: Int, positionMs: Long) {
+        val items = (0 until player.mediaItemCount).map { player.getMediaItemAt(it) }
+        // Reloading the playlist is not a song change, so "sleep at end of track" must not hear about it.
+        player.removeListener(sleepTimer)
+        player.stop()
+        player.clearMediaItems()
+        streamResolver.evictCachedAudio(mediaId)
+        player.setMediaItems(items, index, positionMs)
+        player.prepare()
+        player.addListener(sleepTimer)
     }
 }

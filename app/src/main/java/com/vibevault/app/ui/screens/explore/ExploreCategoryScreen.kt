@@ -55,6 +55,7 @@ import com.music.innertube.models.SongItem
 import com.music.innertube.models.YTItem
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.extensions.toTrack
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.PAGE_GUTTER
 import com.vibevault.app.ui.components.SectionHeaderSkeleton
 import com.vibevault.app.ui.components.ShelfSkeleton
@@ -91,7 +92,7 @@ fun ExploreCategoryScreen(
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 150.dp)
+            contentPadding = PaddingValues(bottom = LocalBottomBarPadding.current + 16.dp)
         ) {
             // Top Bar
             item(key = "top_bar") {

@@ -66,8 +66,22 @@ class PlayerViewModel @Inject constructor(
     private val sessionManager: SessionManager,
     private val listenTogetherManager: ListenTogetherManager,
     private val lyricsHelper: LyricsHelper,
-    private val streamResolver: com.vibevault.app.player.media.StreamResolver
+    private val streamResolver: com.vibevault.app.player.media.StreamResolver,
+    private val trackDownloader: com.vibevault.app.player.media.TrackDownloader,
+    private val webEngine: com.vibevault.app.data.spotify.WebPlaybackEngine,
+    private val spotifyRuntime: com.vibevault.app.data.spotify.MyspotiRuntime,
 ) : ViewModel() {
+
+    // ── Spotify web player ──────────────────────────────────
+    val isSpotifyConnected: StateFlow<Boolean> = sessionManager.isSpotifyConnected
+    val webState: StateFlow<com.vibevault.app.data.spotify.WebEngineState> = webEngine.state
+
+    /** Ask for it only while Spotify is connected. */
+    val webHost: com.vibevault.app.data.spotify.WebPlayerHost get() = spotifyRuntime.host
+
+    fun retrySpotify() = webEngine.retry()
+
+    fun dismissSpotifyLogin() = webEngine.loginDismissed()
 
     // ── Playback State (Delegated to QueueManager) ──────────
     val currentTrack: StateFlow<Track?> = queueManager.currentTrack
@@ -171,7 +185,9 @@ class PlayerViewModel @Inject constructor(
                     player?.playWhenReady = false
                     val restoredQueue = queueManager.queueState.value
                     val restoredTrack = queueManager.currentTrack.value ?: sessionManager.lastPlayedTrack
-                    if (player?.mediaItemCount == 0 && (restoredQueue.isNotEmpty() || (restoredTrack != null && restoredTrack.id.isNotBlank()))) {
+                    if (webEngine.handles(restoredTrack)) {
+                        // The service has it ready in the web player.
+                    } else if (player?.mediaItemCount == 0 && (restoredQueue.isNotEmpty() || (restoredTrack != null && restoredTrack.id.isNotBlank()))) {
                         try {
                             val items = if (restoredQueue.isNotEmpty()) {
                                 restoredQueue.map { buildMediaItem(it) }
@@ -269,6 +285,8 @@ class PlayerViewModel @Inject constructor(
                 val isGuestInRoom = listenTogetherManager.isInRoom && !listenTogetherManager.isHost
                 val isActivelyPlaying = player?.playWhenReady == true || player?.isPlaying == true
                 val shouldStartPlayback = !isRestoringSavedState &&
+                    // The web engine follows the queue itself.
+                    !webEngine.isActive &&
                     !isGuestInRoom &&
                     isActivelyPlaying &&
                     track != null &&
@@ -441,6 +459,8 @@ class PlayerViewModel @Inject constructor(
             }
 
             override fun onPlayerError(error: androidx.media3.common.PlaybackException) {
+                // ExoPlayer's last words before the web player took over: nothing to clear.
+                if (webEngine.isActive) return
                 Log.e("PlaybackDebug", "[PlayerViewModelError] code=${error.errorCode} (${error.errorCodeName}): ${error.message}", error)
                 _isPlaying.value = false
                 _currentPosition.value = 0L
@@ -713,7 +733,23 @@ class PlayerViewModel @Inject constructor(
         currentlyPlayingTrackId = null
     }
 
+    /**
+     * Plays a Spotify song in the web player, waiting for it if it is still starting; true means
+     * the song is taken care of and no other source may be asked for it.
+     */
+    private fun playOnWeb(track: Track): Boolean {
+        if (!webEngine.handles(track)) return false
+        currentlyPlayingTrackId = track.id
+        sessionManager.lastPlayedTrack = track
+        // Opening the player for the song that is on must not start it again.
+        if (webEngine.state.value.track?.id == track.id) webEngine.resume() else webEngine.play(track)
+        return true
+    }
+
     private fun playInternal(track: Track) {
+        if (playOnWeb(track)) return
+        // Usually the queue has done this already; a song played outside the queue has not.
+        webEngine.deactivate()
         if (player == null) {
             pendingTrack = track
             return
@@ -842,8 +878,11 @@ class PlayerViewModel @Inject constructor(
             try {
                 var selectedTrack = context.find { it.id == trackId }
                 val isYouTubeId = trackId.length == 11 && !trackId.contains(" ") && !trackId.contains("?") && !trackId.contains("=")
+                val isSpotifyId = trackId.length == 22 && trackId.all { it.isLetterOrDigit() }
+                // The web player needs only the id; the title follows.
+                val onSpotify = isSpotifyId && isSpotifyConnected.value
 
-                if (selectedTrack == null && !isYouTubeId) {
+                if (selectedTrack == null && !isYouTubeId && !onSpotify) {
                     selectedTrack = try {
                         musicRepository.searchTracks(trackId).firstOrNull()?.firstOrNull()
                     } catch (e: Exception) {
@@ -903,8 +942,11 @@ class PlayerViewModel @Inject constructor(
                 if (needsMetadataFetch) {
                     launch(Dispatchers.IO) {
                         try {
-                            val onlineResult = if (isYouTubeId) {
+                            val onlineResult = if (isYouTubeId || onSpotify) {
                                 musicRepository.resolveTrackLinks(trackId).getOrNull()
+                            } else if (isSpotifyId) {
+                                // searchOnline is iTunes, which can only return an unrelated song for a Spotify ID
+                                musicRepository.searchTracks(trackId).firstOrNull()?.firstOrNull()
                             } else {
                                 musicRepository.searchOnline(trackId).getOrNull()?.firstOrNull { it.id == trackId }
                                     ?: musicRepository.searchOnline(trackId).getOrNull()?.firstOrNull()
@@ -954,7 +996,15 @@ class PlayerViewModel @Inject constructor(
     fun playTrackAtIndex(index: Int) {
         val q = queueManager.queueState.value
         val target = q.getOrNull(index) ?: return
+        val webHadTheSession = webEngine.isActive
         queueManager.playTrackAtIndex(index)
+        if (webEngine.play(target)) {
+            currentlyPlayingTrackId = target.id
+            sessionManager.lastPlayedTrack = target
+            return
+        }
+        // The engine has handed the queue to ExoPlayer at this song.
+        if (webHadTheSession) return
         currentlyPlayingTrackId = target.id
         sessionManager.lastPlayedTrack = target
         q.drop(index).take(3).forEach { upcoming ->
@@ -979,6 +1029,31 @@ class PlayerViewModel @Inject constructor(
         queueManager.removeTrackAt(index)
     }
 
+    fun moveQueueItem(from: Int, to: Int) = queueManager.moveTrack(from, to)
+
+    fun upgradeQuality() {
+        PlaybackService.instance?.changeSource(com.vibevault.app.player.media.StreamResolver::preferBestQuality)
+    }
+
+    fun useOriginalAudio() {
+        PlaybackService.instance?.changeSource(com.vibevault.app.player.media.StreamResolver::forceOriginalYouTube)
+    }
+
+    fun downloadToFolder(track: Track, folder: android.net.Uri) {
+        fun say(message: String) = android.widget.Toast.makeText(context, message, android.widget.Toast.LENGTH_SHORT).show()
+        viewModelScope.launch {
+            say("Downloading ${track.title}")
+            try {
+                say("Saved ${trackDownloader.download(track, folder)}")
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("PlayerViewModel", "Download of ${track.id} failed", e)
+                say("Could not download ${track.title}")
+            }
+        }
+    }
+
     fun playNext(track: Track) {
         if (listenTogetherManager.isInRoom) {
             listenTogetherManager.addTrackToSharedQueue(track, insertNext = true)
@@ -996,11 +1071,15 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun togglePlayPause() {
-        val p = player ?: return
         if (listenTogetherManager.isInRoom && !listenTogetherManager.isHost && listenTogetherBridge?.allowInternalSync != true) {
             listenTogetherManager.requestSync()
             return
         }
+        if (webEngine.isActive) {
+            if (webEngine.state.value.playWhenReady) webEngine.pause() else webEngine.resume()
+            return
+        }
+        val p = player ?: return
         if (p.isPlaying || p.playWhenReady) {
             p.pause()
         } else {
@@ -1040,6 +1119,7 @@ class PlayerViewModel @Inject constructor(
                 return
             }
         }
+        if (webEngine.isActive) return webEngine.skipToNext()
         val service = PlaybackService.instance
         if (service != null && service.manualSkipNextWithCrossfade()) {
             return
@@ -1063,6 +1143,7 @@ class PlayerViewModel @Inject constructor(
                 return
             }
         }
+        if (webEngine.isActive) return webEngine.skipToPrevious()
         // 5-second rule: If we are past 5 seconds, restart current track
         if (_currentPosition.value > 5000L) {
             seekTo(0L)
@@ -1234,6 +1315,10 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun updateAudioFormat(tracks: androidx.media3.common.Tracks? = player?.currentTracks) {
+        if (webEngine.isActive) {
+            _audioFormatInfo.value = "Spotify"
+            return
+        }
         val current = currentTrack.value
         var detectedFormat: androidx.media3.common.Format? = null
 

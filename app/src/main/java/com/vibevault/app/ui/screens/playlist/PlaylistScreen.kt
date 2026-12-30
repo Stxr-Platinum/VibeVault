@@ -73,7 +73,10 @@ import com.vibevault.app.core.session.SessionManager
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.ui.components.ArtworkWash
 import com.vibevault.app.ui.components.FastScrollbar
+import com.vibevault.app.ui.components.FloatingFrostedDialog
+import com.vibevault.app.ui.components.FloatingFrostedDropdownMenu
 import com.vibevault.app.ui.components.FrostedTopBar
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.TopFadeBlur
 import com.vibevault.app.ui.components.topBarContentPadding
 import com.vibevault.app.ui.haptics.Haptic
@@ -138,60 +141,59 @@ fun SquareCropDialog(
         }
     }
     
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Crop Playlist Cover", color = Color.White, fontWeight = FontWeight.Bold) },
-        text = {
-            Column(
-                horizontalAlignment = Alignment.CenterHorizontally,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Text("Center 1:1 square preview:", color = Color.Gray, fontSize = 12.sp)
-                Spacer(Modifier.height(12.dp))
-                if (bitmap != null) {
-                    val square = remember(bitmap) {
-                        val b = bitmap!!
-                        val size = Math.min(b.width, b.height)
-                        val x = (b.width - size) / 2
-                        val y = (b.height - size) / 2
-                        Bitmap.createBitmap(b, x, y, size, size)
-                    }
-                    Image(
-                        bitmap = square.asImageBitmap(),
-                        contentDescription = "Cropped Preview",
-                        modifier = Modifier
-                            .size(200.dp)
-                            .clip(RoundedCornerShape(12.dp)),
-                        contentScale = ContentScale.Crop
-                    )
-                } else {
-                    CircularProgressIndicator(color = Color(0xFF1DB954))
-                }
+    FrostedCard(title = "Crop Playlist Cover", onDismiss = onDismiss) {
+        Column(
+            horizontalAlignment = Alignment.CenterHorizontally,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text("Center 1:1 square preview:", color = Color.Gray, fontSize = 12.sp)
+            Spacer(Modifier.height(12.dp))
+            if (bitmap != null) {
+                val square = remember(bitmap) { bitmap!!.centerSquare() }
+                Image(
+                    bitmap = square.asImageBitmap(),
+                    contentDescription = "Cropped Preview",
+                    modifier = Modifier
+                        .size(200.dp)
+                        .clip(RoundedCornerShape(12.dp)),
+                    contentScale = ContentScale.Crop
+                )
+            } else {
+                CircularProgressIndicator(color = Color(0xFF1DB954))
             }
-        },
-        confirmButton = {
+        }
+        DialogButtons {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel", color = Color.White)
+            }
             TextButton(
-                onClick = {
-                    bitmap?.let { b ->
-                        val size = Math.min(b.width, b.height)
-                        val x = (b.width - size) / 2
-                        val y = (b.height - size) / 2
-                        val cropped = Bitmap.createBitmap(b, x, y, size, size)
-                        onCropConfirmed(cropped)
-                    }
-                },
+                onClick = { bitmap?.let { onCropConfirmed(it.centerSquare()) } },
                 enabled = bitmap != null
             ) {
                 Text("Crop & Set Cover", color = Color(0xFF1DB954), fontWeight = FontWeight.Bold)
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel", color = Color.White)
-            }
-        },
-        containerColor = Color(0xFF282828)
-    )
+        }
+    }
+}
+
+private fun Bitmap.centerSquare(): Bitmap {
+    val side = minOf(width, height)
+    return Bitmap.createBitmap(this, (width - side) / 2, (height - side) / 2, side, side)
+}
+
+@Composable
+private fun FrostedCard(title: String, onDismiss: () -> Unit, content: @Composable ColumnScope.() -> Unit) {
+    FloatingFrostedDialog(onDismissRequest = onDismiss) {
+        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            Text(title, color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+            content()
+        }
+    }
+}
+
+@Composable
+private fun DialogButtons(content: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End, content = content)
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -207,6 +209,8 @@ fun PlaylistScreen(
     val tracks by viewModel.tracks.collectAsStateWithLifecycle()
     val userPlaylists by viewModel.userPlaylists.collectAsStateWithLifecycle()
     val isRefreshing by viewModel.isRefreshing.collectAsStateWithLifecycle()
+    val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val errorMessage by viewModel.errorMessage.collectAsStateWithLifecycle()
     val context = LocalContext.current
     
     var showMenu by remember { mutableStateOf(false) }
@@ -291,62 +295,57 @@ fun PlaylistScreen(
     }
 
     if (showAddToPlaylistDialog) {
-        AlertDialog(
-            onDismissRequest = { showAddToPlaylistDialog = false },
-            title = { Text("Save Album to Playlist", color = Color.White) },
-            text = {
-                LazyColumn {
-                    items(userPlaylists, key = { it.id }) { p ->
-                        Text(
-                            text = p.title,
-                            color = Color.White,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    viewModel.addAlbumToPlaylist(p.id)
-                                    showAddToPlaylistDialog = false
-                                }
-                                .padding(16.dp)
-                        )
-                    }
-                    if (userPlaylists.isEmpty()) {
-                        item {
-                            Text("No playlists available", color = Color.Gray, modifier = Modifier.padding(16.dp))
-                        }
+        FrostedCard(title = "Save Album to Playlist", onDismiss = { showAddToPlaylistDialog = false }) {
+            LazyColumn(Modifier.weight(1f, fill = false)) {
+                items(userPlaylists, key = { it.id }) { p ->
+                    Text(
+                        text = p.title,
+                        color = Color.White,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable {
+                                viewModel.addAlbumToPlaylist(p.id)
+                                showAddToPlaylistDialog = false
+                            }
+                            .padding(16.dp)
+                    )
+                }
+                if (userPlaylists.isEmpty()) {
+                    item {
+                        Text("No playlists available", color = Color.Gray, modifier = Modifier.padding(16.dp))
                     }
                 }
-            },
-            confirmButton = {
+            }
+            DialogButtons {
                 TextButton(onClick = { showAddToPlaylistDialog = false }) {
                     Text("Close", color = MaterialTheme.colorScheme.primary)
                 }
-            },
-            containerColor = Color(0xFF282828)
-        )
+            }
+        }
     }
 
     if (showRenameDialog) {
         var newName by remember { mutableStateOf(playlist?.title ?: "") }
-        AlertDialog(
-            onDismissRequest = { showRenameDialog = false },
-            title = { Text("Rename Playlist") },
-            text = {
-                OutlinedTextField(
-                    value = newName,
-                    onValueChange = { newName = it },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        cursorColor = MaterialTheme.colorScheme.primary,
-                        focusedBorderColor = MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = Color.Gray
-                    )
+        FrostedCard(title = "Rename Playlist", onDismiss = { showRenameDialog = false }) {
+            OutlinedTextField(
+                value = newName,
+                onValueChange = { newName = it },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    cursorColor = MaterialTheme.colorScheme.primary,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = Color.Gray
                 )
-            },
-            confirmButton = {
+            )
+            DialogButtons {
+                TextButton(onClick = { showRenameDialog = false }) {
+                    Text("Cancel", color = Color.White)
+                }
                 TextButton(onClick = {
                     if (newName.isNotBlank()) {
                         viewModel.renamePlaylist(newName)
@@ -355,17 +354,11 @@ fun PlaylistScreen(
                 }) {
                     Text("Save", color = MaterialTheme.colorScheme.primary)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showRenameDialog = false }) {
-                    Text("Cancel", color = Color.White)
-                }
-            },
-            containerColor = Color(0xFF282828),
-            titleContentColor = Color.White
-        )
+            }
+        }
     }
 
+    val bottomClearance = LocalBottomBarPadding.current + 16.dp
     val listState = rememberLazyListState()
     val thumbnail = playlist?.coverUrl?.ifBlank { null } ?: tracks.firstOrNull()?.albumImageUrl.orEmpty()
     val palette = rememberArtworkPalette(thumbnail, artPx = HEADER_ART_PX)
@@ -561,7 +554,7 @@ fun PlaylistScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(bottom = 120.dp)
+                contentPadding = PaddingValues(bottom = bottomClearance)
             ) {
                 // Header item
                 item(key = "playlist_header") {
@@ -613,17 +606,28 @@ fun PlaylistScreen(
 
                 if (tracks.isEmpty()) {
                     item(key = "playlist_empty") {
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .padding(48.dp),
-                            contentAlignment = Alignment.Center
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(16.dp)
                         ) {
-                            Text(
-                                text = "No songs in this playlist yet",
-                                style = MaterialTheme.typography.bodyLarge,
-                                color = palette.onBackgroundVariant
-                            )
+                            if (isLoading) {
+                                CircularProgressIndicator(color = palette.accent)
+                            } else {
+                                Text(
+                                    text = errorMessage ?: "No songs in this playlist yet",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = palette.onBackgroundVariant,
+                                    textAlign = TextAlign.Center
+                                )
+                                if (errorMessage != null) {
+                                    Button(onClick = { viewModel.retryLoad() }) {
+                                        Text("Retry")
+                                    }
+                                }
+                            }
                         }
                     }
                 } else {
@@ -664,7 +668,7 @@ fun PlaylistScreen(
                 itemCount = filteredTracks.size,
                 modifier = Modifier
                     .align(Alignment.CenterEnd)
-                    .padding(top = topBarContentPadding(), bottom = 120.dp),
+                    .padding(top = topBarContentPadding(), bottom = bottomClearance),
                 headerCount = if (searching) 2 else 1,
                 getSectionText = { index ->
                     filteredTracks.getOrNull(index)?.second?.title?.firstOrNull()?.uppercase() ?: "#${index + 1}"
@@ -702,10 +706,9 @@ fun PlaylistScreen(
                         )
                     }
 
-                    DropdownMenu(
+                    FloatingFrostedDropdownMenu(
                         expanded = showMenu,
-                        onDismissRequest = { showMenu = false },
-                        modifier = Modifier.background(Color(0xFF282828))
+                        onDismissRequest = { showMenu = false }
                     ) {
                         if (playlistId.startsWith("album:")) {
                             DropdownMenuItem(
@@ -1252,10 +1255,9 @@ private fun SongRowContent(
                 )
             }
 
-            DropdownMenu(
+            FloatingFrostedDropdownMenu(
                 expanded = showTrackMenu,
-                onDismissRequest = { showTrackMenu = false },
-                modifier = Modifier.background(Color(0xFF282828))
+                onDismissRequest = { showTrackMenu = false }
             ) {
                 DropdownMenuItem(
                     text = { Text("Remove from playlist", color = Color.White) },

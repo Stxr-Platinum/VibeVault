@@ -5,7 +5,6 @@ import android.content.Intent
 import android.media.audiofx.AudioEffect
 import android.widget.Toast
 import androidx.compose.animation.*
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -40,15 +39,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.player.audio.AudioEffectManager
+import com.vibevault.app.ui.components.DefaultDialog
+import com.vibevault.app.ui.components.FloatingFrostedDialog
 import java.util.Locale
 import kotlin.math.*
 
 private val NeonGreen = Color(0xFF00E676)
-private val DarkBackground = Color(0xFF000000)
 private val PillBackground = Color(0xFF1A1A1A)
 private val KnobTrackColor = Color(0xFF222222)
 private val KnobFaceColor = Color(0xFF1E1E1E)
@@ -126,55 +125,52 @@ fun EqualizerModalDialog(
     }
 
     if (showPresetDialog) {
-        AlertDialog(
-            onDismissRequest = { showPresetDialog = false },
+        DefaultDialog(
+            onDismiss = { showPresetDialog = false },
             title = { Text("Select Equalizer Preset", color = Color.White, fontWeight = FontWeight.Bold) },
-            text = {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 350.dp)
-                ) {
-                    items(presets) { (name, gains) ->
-                        val isSelected = currentPreset == name
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isSelected) NeonGreen.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.05f))
-                                .clickable {
-                                    AudioEffectManager.setPreset(name, gains)
-                                    showPresetDialog = false
-                                    Toast.makeText(context, "Preset applied: $name", Toast.LENGTH_SHORT).show()
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = name,
-                                color = if (isSelected) NeonGreen else Color.White,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            )
-                            if (isSelected) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(NeonGreen)
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
+            buttons = {
                 TextButton(onClick = { showPresetDialog = false }) {
                     Text("Cancel", color = Color.White.copy(alpha = 0.7f))
                 }
-            },
-            containerColor = Color(0xFF1A1A1A),
-            shape = RoundedCornerShape(20.dp)
-        )
+            }
+        ) {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 350.dp)
+            ) {
+                items(presets) { (name, gains) ->
+                    val isSelected = currentPreset == name
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isSelected) NeonGreen.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.05f))
+                            .clickable {
+                                AudioEffectManager.setPreset(name, gains)
+                                showPresetDialog = false
+                                Toast.makeText(context, "Preset applied: $name", Toast.LENGTH_SHORT).show()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = name,
+                            color = if (isSelected) NeonGreen else Color.White,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                        if (isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(NeonGreen)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
     val currentReverbPreset by AudioEffectManager.reverbPreset.collectAsState()
@@ -194,250 +190,241 @@ fun EqualizerModalDialog(
     }
 
     if (showReverbPresetDialog) {
-        AlertDialog(
-            onDismissRequest = { showReverbPresetDialog = false },
+        DefaultDialog(
+            onDismiss = { showReverbPresetDialog = false },
             title = { Text("Select Reverb Preset", color = Color.White, fontWeight = FontWeight.Bold) },
-            text = {
-                LazyColumn(
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 350.dp)
-                ) {
-                    items(reverbPresets) { p ->
-                        val isSelected = currentReverbPreset == p.name
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(if (isSelected) NeonGreen.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.05f))
-                                .clickable {
-                                    AudioEffectManager.setReverbPreset(
-                                        p.name, p.damp, p.filter, p.fade,
-                                        p.preDelay, p.preDelayMix, p.size, p.mix
-                                    )
-                                    showReverbPresetDialog = false
-                                    Toast.makeText(context, "Reverb: ${p.name}", Toast.LENGTH_SHORT).show()
-                                }
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Text(
-                                text = p.name,
-                                color = if (isSelected) NeonGreen else Color.White,
-                                fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
-                            )
-                            if (isSelected) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(8.dp)
-                                        .clip(CircleShape)
-                                        .background(NeonGreen)
-                                )
-                            }
-                        }
-                    }
-                }
-            },
-            confirmButton = {
+            buttons = {
                 TextButton(onClick = { showReverbPresetDialog = false }) {
                     Text("Cancel", color = Color.White.copy(alpha = 0.7f))
                 }
-            },
-            containerColor = Color(0xFF1A1A1A),
-            shape = RoundedCornerShape(20.dp)
-        )
+            }
+        ) {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth().heightIn(max = 350.dp)
+            ) {
+                items(reverbPresets) { p ->
+                    val isSelected = currentReverbPreset == p.name
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(if (isSelected) NeonGreen.copy(alpha = 0.2f) else Color.White.copy(alpha = 0.05f))
+                            .clickable {
+                                AudioEffectManager.setReverbPreset(
+                                    p.name, p.damp, p.filter, p.fade,
+                                    p.preDelay, p.preDelayMix, p.size, p.mix
+                                )
+                                showReverbPresetDialog = false
+                                Toast.makeText(context, "Reverb: ${p.name}", Toast.LENGTH_SHORT).show()
+                            }
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = p.name,
+                            color = if (isSelected) NeonGreen else Color.White,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                        )
+                        if (isSelected) {
+                            Box(
+                                modifier = Modifier
+                                    .size(8.dp)
+                                    .clip(CircleShape)
+                                    .background(NeonGreen)
+                            )
+                        }
+                    }
+                }
+            }
+        }
     }
 
-    Dialog(
+    FloatingFrostedDialog(
         onDismissRequest = onDismiss,
+        modifier = Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(0.96f),
         properties = DialogProperties(usePlatformDefaultWidth = false)
     ) {
-        Card(
+        Column(
             modifier = Modifier
-                .fillMaxWidth(0.96f)
-                .fillMaxHeight(0.92f),
-            shape = RoundedCornerShape(28.dp),
-            colors = CardDefaults.cardColors(containerColor = DarkBackground),
-            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.08f))
+                .fillMaxSize()
+                .padding(horizontal = 16.dp, vertical = 14.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+            // ── Top Navigation Bar: 3 Tabs & Close ───────────────────────
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                // ── Top Navigation Bar: 3 Tabs & Close ───────────────────────
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(32.dp))
+                        .background(Color(0xFF1E1E1E))
+                        .padding(horizontal = 6.dp, vertical = 6.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .clip(RoundedCornerShape(32.dp))
-                            .background(Color(0xFF1E1E1E))
-                            .padding(horizontal = 6.dp, vertical = 6.dp)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceEvenly,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceEvenly,
-                            verticalAlignment = Alignment.CenterVertically
+                        // Tab 0: Sliders
+                        HeaderTabIcon(
+                            isSelected = selectedTab == 0,
+                            onClick = { selectedTab = 0 }
                         ) {
-                            // Tab 0: Sliders
-                            HeaderTabIcon(
-                                isSelected = selectedTab == 0,
-                                onClick = { selectedTab = 0 }
-                            ) {
-                                Canvas(modifier = Modifier.size(20.dp)) {
-                                    val col = if (selectedTab == 0) Color.White else Color.White.copy(alpha = 0.4f)
-                                    val w = size.width
-                                    val h = size.height
-                                    drawLine(col, Offset(w * 0.2f, 0f), Offset(w * 0.2f, h), strokeWidth = 2.dp.toPx())
-                                    drawCircle(col, radius = 3.dp.toPx(), center = Offset(w * 0.2f, h * 0.35f))
-                                    drawLine(col, Offset(w * 0.5f, 0f), Offset(w * 0.5f, h), strokeWidth = 2.dp.toPx())
-                                    drawCircle(col, radius = 3.dp.toPx(), center = Offset(w * 0.5f, h * 0.65f))
-                                    drawLine(col, Offset(w * 0.8f, 0f), Offset(w * 0.8f, h), strokeWidth = 2.dp.toPx())
-                                    drawCircle(col, radius = 3.dp.toPx(), center = Offset(w * 0.8f, h * 0.25f))
-                                }
+                            Canvas(modifier = Modifier.size(20.dp)) {
+                                val col = if (selectedTab == 0) Color.White else Color.White.copy(alpha = 0.4f)
+                                val w = size.width
+                                val h = size.height
+                                drawLine(col, Offset(w * 0.2f, 0f), Offset(w * 0.2f, h), strokeWidth = 2.dp.toPx())
+                                drawCircle(col, radius = 3.dp.toPx(), center = Offset(w * 0.2f, h * 0.35f))
+                                drawLine(col, Offset(w * 0.5f, 0f), Offset(w * 0.5f, h), strokeWidth = 2.dp.toPx())
+                                drawCircle(col, radius = 3.dp.toPx(), center = Offset(w * 0.5f, h * 0.65f))
+                                drawLine(col, Offset(w * 0.8f, 0f), Offset(w * 0.8f, h), strokeWidth = 2.dp.toPx())
+                                drawCircle(col, radius = 3.dp.toPx(), center = Offset(w * 0.8f, h * 0.25f))
                             }
+                        }
 
-                            // Tab 1: Knob
-                            HeaderTabIcon(
-                                isSelected = selectedTab == 1,
-                                onClick = { selectedTab = 1 }
-                            ) {
-                                Canvas(modifier = Modifier.size(20.dp)) {
-                                    val col = if (selectedTab == 1) Color.White else Color.White.copy(alpha = 0.4f)
-                                    drawCircle(color = col, radius = size.minDimension / 2f, center = center)
-                                    drawCircle(
-                                        color = Color(0xFF1E1E1E),
-                                        radius = 3.dp.toPx(),
-                                        center = Offset(center.x + size.width * 0.22f, center.y - size.height * 0.22f)
-                                    )
-                                }
+                        // Tab 1: Knob
+                        HeaderTabIcon(
+                            isSelected = selectedTab == 1,
+                            onClick = { selectedTab = 1 }
+                        ) {
+                            Canvas(modifier = Modifier.size(20.dp)) {
+                                val col = if (selectedTab == 1) Color.White else Color.White.copy(alpha = 0.4f)
+                                drawCircle(color = col, radius = size.minDimension / 2f, center = center)
+                                drawCircle(
+                                    color = Color(0xFF1E1E1E),
+                                    radius = 3.dp.toPx(),
+                                    center = Offset(center.x + size.width * 0.22f, center.y - size.height * 0.22f)
+                                )
                             }
+                        }
 
-                            // Tab 2: Surround [ (o) ]
-                            HeaderTabIcon(
-                                isSelected = selectedTab == 2,
-                                onClick = { selectedTab = 2 }
-                            ) {
-                                Canvas(modifier = Modifier.size(22.dp)) {
-                                    val col = if (selectedTab == 2) Color.White else Color.White.copy(alpha = 0.4f)
-                                    val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
-                                    drawRoundRect(
-                                        color = col,
-                                        topLeft = Offset(0f, 0f),
-                                        size = Size(size.width, size.height),
-                                        cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()),
-                                        style = stroke
-                                    )
-                                    drawCircle(col, radius = 3.dp.toPx(), center = center)
-                                    drawCircle(col, radius = 6.5.dp.toPx(), center = center, style = Stroke(width = 1.2.dp.toPx()))
-                                }
+                        // Tab 2: Surround [ (o) ]
+                        HeaderTabIcon(
+                            isSelected = selectedTab == 2,
+                            onClick = { selectedTab = 2 }
+                        ) {
+                            Canvas(modifier = Modifier.size(22.dp)) {
+                                val col = if (selectedTab == 2) Color.White else Color.White.copy(alpha = 0.4f)
+                                val stroke = Stroke(width = 1.8.dp.toPx(), cap = StrokeCap.Round)
+                                drawRoundRect(
+                                    color = col,
+                                    topLeft = Offset(0f, 0f),
+                                    size = Size(size.width, size.height),
+                                    cornerRadius = androidx.compose.ui.geometry.CornerRadius(4.dp.toPx()),
+                                    style = stroke
+                                )
+                                drawCircle(col, radius = 3.dp.toPx(), center = center)
+                                drawCircle(col, radius = 6.5.dp.toPx(), center = center, style = Stroke(width = 1.2.dp.toPx()))
                             }
                         }
                     }
-
-                    Spacer(modifier = Modifier.width(10.dp))
-
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier
-                            .size(38.dp)
-                            .clip(CircleShape)
-                            .background(Color(0xFF1E1E1E))
-                    ) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(18.dp))
-                    }
                 }
 
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.width(10.dp))
 
-                // ── Active Tab Display ───────────────────────────────────────
-                Box(
+                IconButton(
+                    onClick = onDismiss,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f)
+                        .size(38.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xFF1E1E1E))
                 ) {
-                    when (selectedTab) {
-                        0 -> EqualizerSlidersTab(
-                            presetName = currentPreset,
-                            preampGain = preampGain,
-                            onPreampChange = { AudioEffectManager.setPreampGain(it) },
-                            bandFrequencies = bandFrequencies,
-                            bandGains = bandGains,
-                            onBandGainChange = { index, gain ->
-                                AudioEffectManager.setBandGain(index, gain)
-                            },
-                            eqEnabled = eqEnabled,
-                            onToggleEq = { AudioEffectManager.setEqEnabled(!eqEnabled) },
-                            toneEnabled = toneEnabled,
-                            onToggleTone = { AudioEffectManager.setToneEnabled(!toneEnabled) },
-                            limiterEnabled = limiterEnabled,
-                            onToggleLimiter = { AudioEffectManager.setLimiterEnabled(!limiterEnabled) },
-                            onOpenPreset = { showPresetDialog = true },
-                            bassLevel = bassLevel,
-                            onBassChange = { AudioEffectManager.setBass(it) },
-                            trebleLevel = trebleLevel,
-                            onTrebleChange = { AudioEffectManager.setTreble(it) },
-                            track = track,
-                            onOpenSystemEq = {
-                                val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
-                                    putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
-                                    putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
-                                }
-                                if (intent.resolveActivity(context.packageManager) != null) {
-                                    context.startActivity(intent)
-                                } else {
-                                    Toast.makeText(context, "System equalizer not available", Toast.LENGTH_SHORT).show()
-                                }
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White, modifier = Modifier.size(18.dp))
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
+
+            // ── Active Tab Display ───────────────────────────────────────
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                when (selectedTab) {
+                    0 -> EqualizerSlidersTab(
+                        presetName = currentPreset,
+                        preampGain = preampGain,
+                        onPreampChange = { AudioEffectManager.setPreampGain(it) },
+                        bandFrequencies = bandFrequencies,
+                        bandGains = bandGains,
+                        onBandGainChange = { index, gain ->
+                            AudioEffectManager.setBandGain(index, gain)
+                        },
+                        eqEnabled = eqEnabled,
+                        onToggleEq = { AudioEffectManager.setEqEnabled(!eqEnabled) },
+                        toneEnabled = toneEnabled,
+                        onToggleTone = { AudioEffectManager.setToneEnabled(!toneEnabled) },
+                        limiterEnabled = limiterEnabled,
+                        onToggleLimiter = { AudioEffectManager.setLimiterEnabled(!limiterEnabled) },
+                        onOpenPreset = { showPresetDialog = true },
+                        bassLevel = bassLevel,
+                        onBassChange = { AudioEffectManager.setBass(it) },
+                        trebleLevel = trebleLevel,
+                        onTrebleChange = { AudioEffectManager.setTreble(it) },
+                        track = track,
+                        onOpenSystemEq = {
+                            val intent = Intent(AudioEffect.ACTION_DISPLAY_AUDIO_EFFECT_CONTROL_PANEL).apply {
+                                putExtra(AudioEffect.EXTRA_PACKAGE_NAME, context.packageName)
+                                putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
                             }
-                        )
-                        1 -> StereoBalanceTab(
-                            balance = balance,
-                            onBalanceChange = { AudioEffectManager.setBalance(it) },
-                            stereoExpand = stereoExpand,
-                            onStereoExpandChange = { AudioEffectManager.setStereoExpand(it) },
-                            tempo = tempo,
-                            onTempoChange = { AudioEffectManager.setTempo(it) },
-                            isMono = isMono,
-                            onToggleMono = { AudioEffectManager.setMono(!isMono) },
-                            volumeLevel = volumeLevel,
-                            onVolumeChange = { AudioEffectManager.setVolume(it) },
-                            onReset = {
-                                AudioEffectManager.resetAll()
-                                Toast.makeText(context, "Reset to defaults", Toast.LENGTH_SHORT).show()
+                            if (intent.resolveActivity(context.packageManager) != null) {
+                                context.startActivity(intent)
+                            } else {
+                                Toast.makeText(context, "System equalizer not available", Toast.LENGTH_SHORT).show()
                             }
-                        )
-                        2 -> ReverbTab(
-                            reverbEnabled = reverbEnabled,
-                            onToggleReverb = { AudioEffectManager.setReverbEnabled(!reverbEnabled) },
-                            presetName = currentReverbPreset,
-                            onOpenPreset = { showReverbPresetDialog = true },
-                            damp = reverbDamp,
-                            onDampChange = { AudioEffectManager.setReverbDamp(it) },
-                            filter = reverbFilter,
-                            onFilterChange = { AudioEffectManager.setReverbFilter(it) },
-                            fade = reverbFade,
-                            onFadeChange = { AudioEffectManager.setReverbFade(it) },
-                            preDelay = reverbPreDelay,
-                            onPreDelayChange = { AudioEffectManager.setReverbPreDelay(it) },
-                            preDelayMix = reverbPreDelayMix,
-                            onPreDelayMixChange = { AudioEffectManager.setReverbPreDelayMix(it) },
-                            size = reverbSize,
-                            onSizeChange = { AudioEffectManager.setReverbSize(it) },
-                            mix = reverbMix,
-                            onMixChange = { AudioEffectManager.setReverbMix(it) },
-                            onReset = {
-                                AudioEffectManager.setReverbEnabled(false)
-                                AudioEffectManager.setReverbSize(0f)
-                                AudioEffectManager.setReverbMix(0f)
-                                Toast.makeText(context, "Reverb reset", Toast.LENGTH_SHORT).show()
-                            }
-                        )
-                    }
+                        }
+                    )
+                    1 -> StereoBalanceTab(
+                        balance = balance,
+                        onBalanceChange = { AudioEffectManager.setBalance(it) },
+                        stereoExpand = stereoExpand,
+                        onStereoExpandChange = { AudioEffectManager.setStereoExpand(it) },
+                        tempo = tempo,
+                        onTempoChange = { AudioEffectManager.setTempo(it) },
+                        isMono = isMono,
+                        onToggleMono = { AudioEffectManager.setMono(!isMono) },
+                        volumeLevel = volumeLevel,
+                        onVolumeChange = { AudioEffectManager.setVolume(it) },
+                        onReset = {
+                            AudioEffectManager.resetAll()
+                            Toast.makeText(context, "Reset to defaults", Toast.LENGTH_SHORT).show()
+                        }
+                    )
+                    2 -> ReverbTab(
+                        reverbEnabled = reverbEnabled,
+                        onToggleReverb = { AudioEffectManager.setReverbEnabled(!reverbEnabled) },
+                        presetName = currentReverbPreset,
+                        onOpenPreset = { showReverbPresetDialog = true },
+                        damp = reverbDamp,
+                        onDampChange = { AudioEffectManager.setReverbDamp(it) },
+                        filter = reverbFilter,
+                        onFilterChange = { AudioEffectManager.setReverbFilter(it) },
+                        fade = reverbFade,
+                        onFadeChange = { AudioEffectManager.setReverbFade(it) },
+                        preDelay = reverbPreDelay,
+                        onPreDelayChange = { AudioEffectManager.setReverbPreDelay(it) },
+                        preDelayMix = reverbPreDelayMix,
+                        onPreDelayMixChange = { AudioEffectManager.setReverbPreDelayMix(it) },
+                        size = reverbSize,
+                        onSizeChange = { AudioEffectManager.setReverbSize(it) },
+                        mix = reverbMix,
+                        onMixChange = { AudioEffectManager.setReverbMix(it) },
+                        onReset = {
+                            AudioEffectManager.setReverbEnabled(false)
+                            AudioEffectManager.setReverbSize(0f)
+                            AudioEffectManager.setReverbMix(0f)
+                            Toast.makeText(context, "Reverb reset", Toast.LENGTH_SHORT).show()
+                        }
+                    )
                 }
             }
         }

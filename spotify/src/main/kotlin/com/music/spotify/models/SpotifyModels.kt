@@ -103,3 +103,39 @@ data class SpotifyPaging<T>(
     val limit: Int = 20,
     val offset: Int = 0,
 )
+
+@Serializable
+data class SpotifyArtist(
+    val id: String,
+    val name: String = "",
+    val images: List<SpotifyImage> = emptyList(),
+)
+
+@Serializable
+data class SpotifyAlbum(
+    val id: String,
+    val name: String = "",
+    val artists: List<SpotifySimpleArtist> = emptyList(),
+    val images: List<SpotifyImage> = emptyList(),
+    val releaseDate: String? = null,
+)
+
+@Serializable
+data class SpotifyArtistOverview(
+    val artist: SpotifyArtist,
+    val topTracks: List<SpotifyTrack>,
+    val albums: List<SpotifyAlbum>,
+    val relatedArtists: List<SpotifyArtist>,
+)
+
+data class SpotifyTopContent(
+    val artists: List<SpotifyArtist>,
+    val tracks: List<SpotifyTrack>,
+)
+
+@Serializable
+data class SpotifyCategory(
+    val id: String,
+    val name: String,
+    val imageUrl: String? = null,
+)

@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vibevault.app.data.lyrics.LyricsProviderState
 import com.vibevault.app.data.lyrics.ObsidianLyricsSource
+import com.vibevault.app.ui.immersive.Immersive
 import com.vibevault.app.ui.obsidian.ObsidianDisplayFontFamily
 import com.vibevault.app.ui.obsidian.optimizedHazeEffect
 import dev.chrisbanes.haze.HazeInputScale
@@ -122,7 +123,7 @@ fun LyricsProviderPill(
         label = "pillHeight"
     )
     val cornerAnim by animateDpAsState(
-        targetValue = if (isExpanded) 24.dp else 20.dp,
+        targetValue = if (isExpanded) 28.dp else 20.dp,
         animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow),
         label = "pillCorner"
     )
@@ -157,8 +158,18 @@ fun LyricsProviderPill(
                     }
                 } else Modifier
             )
-            .background(Color(0xFF141622).copy(alpha = if (isExpanded) 0.72f else 0.44f), pillShape)
-            .background(directionalSheenGradient, pillShape),
+            .background(
+                Color(0xFF141622).copy(
+                    alpha = when {
+                        hazeState == null -> 0.95f
+                        isExpanded -> 0.72f
+                        else -> 0.44f
+                    }
+                ),
+                pillShape
+            )
+            .background(directionalSheenGradient, pillShape)
+            .border(1.dp, Immersive.GlassEdge, pillShape),
         contentAlignment = Alignment.Center
     ) {
         val activeFetchCount = states.values.count { it == LyricsProviderState.FETCHING }

@@ -209,8 +209,11 @@ class InnerTube {
             append("X-Goog-Api-Format-Version", "1")
             append("X-YouTube-Client-Name", client.clientId /* Not a typo. The Client-Name header does contain the client id. */)
             append("X-YouTube-Client-Version", client.clientVersion)
-            append("X-Origin", YouTubeClient.ORIGIN_YOUTUBE_MUSIC)
-            append("Referer", YouTubeClient.REFERER_YOUTUBE_MUSIC)
+            // The login hash below is bound to this origin, so signed-in app clients still need it.
+            if (client.isWeb || (setLogin && client.loginSupported && cookie != null)) {
+                append("X-Origin", YouTubeClient.ORIGIN_YOUTUBE_MUSIC)
+                append("Referer", YouTubeClient.REFERER_YOUTUBE_MUSIC)
+            }
             visitorData?.let { append("X-Goog-Visitor-Id", it) }
             if (setLogin && client.loginSupported) {
                 cookie?.let { cookie ->

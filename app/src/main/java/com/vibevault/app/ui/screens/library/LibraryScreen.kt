@@ -29,7 +29,10 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import androidx.compose.foundation.lazy.rememberLazyListState
+import com.vibevault.app.ui.components.DefaultDialog
+import com.vibevault.app.ui.components.FloatingFrostedDropdownMenu
 import com.vibevault.app.ui.components.FrostedTopBar
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.TopFadeBlur
 import com.vibevault.app.ui.components.topBarHeight
 import dev.chrisbanes.haze.HazeState
@@ -73,26 +76,13 @@ fun LibraryScreen(
 
     if (showCreateDialog) {
         var playlistName by remember { mutableStateOf("") }
-        AlertDialog(
-            onDismissRequest = { showCreateDialog = false },
+        DefaultDialog(
+            onDismiss = { showCreateDialog = false },
             title = { Text("Give your playlist a name") },
-            text = {
-                OutlinedTextField(
-                    value = playlistName,
-                    onValueChange = { playlistName = it },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(
-                        focusedTextColor = Color.White,
-                        unfocusedTextColor = Color.White,
-                        focusedContainerColor = Color.Transparent,
-                        unfocusedContainerColor = Color.Transparent,
-                        cursorColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
-                        focusedBorderColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
-                        unfocusedBorderColor = Color.Gray
-                    )
-                )
-            },
-            confirmButton = {
+            buttons = {
+                TextButton(onClick = { showCreateDialog = false }) {
+                    Text("Cancel", color = Color.White)
+                }
                 TextButton(
                     onClick = {
                         if (playlistName.isNotBlank()) {
@@ -101,17 +91,25 @@ fun LibraryScreen(
                         showCreateDialog = false
                     }
                 ) {
-                    Text("Create", color = androidx.compose.material3.MaterialTheme.colorScheme.primary)
+                    Text("Create", color = MaterialTheme.colorScheme.primary)
                 }
-            },
-            dismissButton = {
-                TextButton(onClick = { showCreateDialog = false }) {
-                    Text("Cancel", color = Color.White)
-                }
-            },
-            containerColor = Color(0xFF282828),
-            titleContentColor = Color.White
-        )
+            }
+        ) {
+            OutlinedTextField(
+                value = playlistName,
+                onValueChange = { playlistName = it },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedContainerColor = Color.Transparent,
+                    unfocusedContainerColor = Color.Transparent,
+                    cursorColor = MaterialTheme.colorScheme.primary,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = Color.Gray
+                )
+            )
+        }
     }
 
     val listState = rememberLazyListState()
@@ -138,7 +136,7 @@ fun LibraryScreen(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     top = WindowInsets.statusBars.asPaddingValues().calculateTopPadding(),
-                    bottom = 120.dp
+                    bottom = LocalBottomBarPadding.current + 16.dp
                 )
             ) {
                 // ── Header ──────────────────────────────────────────
@@ -177,10 +175,9 @@ fun LibraryScreen(
                                 IconButton(onClick = { showAddMenu = true }) {
                                     Icon(Icons.Default.Add, "Add", tint = MaterialTheme.colorScheme.onSurface, modifier = Modifier.size(32.dp))
                                 }
-                                DropdownMenu(
+                                FloatingFrostedDropdownMenu(
                                     expanded = showAddMenu,
-                                    onDismissRequest = { showAddMenu = false },
-                                    modifier = Modifier.background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    onDismissRequest = { showAddMenu = false }
                                 ) {
                                     DropdownMenuItem(
                                         text = { Text("Create playlist", color = MaterialTheme.colorScheme.onSurface) },

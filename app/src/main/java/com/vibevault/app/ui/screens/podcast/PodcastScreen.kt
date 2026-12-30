@@ -17,6 +17,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.theme.*
 
 /**
@@ -166,7 +167,7 @@ fun PodcastScreen(
             )
         }
 
-        Spacer(Modifier.height(100.dp))
+        Spacer(Modifier.height(LocalBottomBarPadding.current + 16.dp))
     }
 }
 

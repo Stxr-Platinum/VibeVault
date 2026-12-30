@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.music.innertube.YouTube
 import com.music.innertube.pages.ArtistPage
+import com.vibevault.app.core.session.SessionManager
 import com.vibevault.app.domain.model.Album
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.domain.repository.MusicRepository
@@ -17,8 +18,11 @@ import javax.inject.Inject
 
 @HiltViewModel
 class ArtistViewModel @Inject constructor(
-    private val musicRepository: MusicRepository
+    private val musicRepository: MusicRepository,
+    private val sessionManager: SessionManager
 ) : ViewModel() {
+
+    private val spotifyOnly: Boolean get() = sessionManager.isSpotifyConnected.value
 
     private val _artistName = MutableStateFlow("")
     val artistName: StateFlow<String> = _artistName.asStateFlow()
@@ -54,13 +58,14 @@ class ArtistViewModel @Inject constructor(
 
         viewModelScope.launch(Dispatchers.IO) {
             // 1. Fetch top songs & latest albums from musicRepository for immediate data
-            val repoSongs = musicRepository.getArtistTopSongs(nameOrId).getOrDefault(emptyList())
-            val repoAlbums = musicRepository.getArtistLatestAlbums(nameOrId).getOrDefault(emptyList())
-            _topSongs.value = repoSongs
-            _latestAlbums.value = repoAlbums
+            // Spotify does not know YouTube's channel ids: that artist is looked up by name below.
+            val isChannelId = nameOrId.startsWith("UC") || nameOrId.startsWith("FEmusic_artist")
+            _topSongs.value = emptyList()
+            _latestAlbums.value = emptyList()
+            if (!(spotifyOnly && isChannelId)) loadFromRepository(nameOrId)
 
             // 2. Fetch full ArtistPage from YouTube Music / InnerTube
-            val channelId = if (nameOrId.startsWith("UC") || nameOrId.startsWith("FEmusic_artist")) {
+            val channelId = if (isChannelId) {
                 nameOrId
             } else {
                 YouTube.search(nameOrId, YouTube.SearchFilter.FILTER_ARTIST).getOrNull()
@@ -72,6 +77,7 @@ class ArtistViewModel @Inject constructor(
                 _subscriberCountText.value = page.subscriberCountText
                 _monthlyListenerCount.value = page.monthlyListenerCount
                 _description.value = page.description
+                if (spotifyOnly) return@onSuccess keepOnlyAbout(page)
 
                 val topSongsSection = page.sections.find {
                     it.title.equals("Top songs", ignoreCase = true) ||
@@ -103,6 +109,7 @@ class ArtistViewModel @Inject constructor(
                             _subscriberCountText.value = page.subscriberCountText
                             _monthlyListenerCount.value = page.monthlyListenerCount
                             _description.value = page.description
+                            if (spotifyOnly) return@onSuccess keepOnlyAbout(page)
 
                             val topSongsSection = page.sections.find {
                                 it.title.equals("Top songs", ignoreCase = true) ||
@@ -133,6 +140,17 @@ class ArtistViewModel @Inject constructor(
 
             _isLoading.value = false
         }
+    }
+
+    private suspend fun loadFromRepository(name: String) {
+        _topSongs.value = musicRepository.getArtistTopSongs(name).getOrDefault(emptyList())
+        _latestAlbums.value = musicRepository.getArtistLatestAlbums(name).getOrDefault(emptyList())
+    }
+
+    /** With Spotify connected the page gives the picture and the text; its songs and albums are YouTube's. */
+    private suspend fun keepOnlyAbout(page: ArtistPage) {
+        _artistPage.value = page.copy(sections = emptyList())
+        if (_topSongs.value.isEmpty()) loadFromRepository(page.artist.title)
     }
 
     private suspend fun loadFullTopSongs(

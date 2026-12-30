@@ -84,7 +84,7 @@ val UseNewMiniPlayerDesignKey = booleanPreferencesKey("useNewMiniPlayerDesign")
 val HidePlayerThumbnailKey = booleanPreferencesKey("hidePlayerThumbnail")
 val ShowPlayerThumbnailShadowKey = booleanPreferencesKey("showPlayerThumbnailShadow")
 val ThumbnailCornerRadiusKey = floatPreferencesKey("thumbnailCornerRadius")
-val CropAlbumArtKey = booleanPreferencesKey("cropAlbumArt")
+val AnimatedCoverArtKey = booleanPreferencesKey("animatedCoverArt")
 val SeekExtraSeconds = booleanPreferencesKey("seekExtraSeconds")
 val PauseOnMute = booleanPreferencesKey("pauseOnMute")
 val ResumeOnBluetoothConnectKey = booleanPreferencesKey("resumeOnBluetoothConnect")
@@ -490,13 +490,14 @@ enum class PlayerButtonsStyle {
 
 enum class PlayerBackgroundStyle {
     DEFAULT,
-    GRADIENT,
-    BLUR,
-    BLUR_GRADIENT,
-    GLOW,
     GLOW_ANIMATED,
-    APPLE_MUSIC,
     LIVE_MESH,
+}
+
+enum class TrackTransitionStyle(val label: String) {
+    SHATTER("3D Shatter Wave"),
+    SKETCH("Sketch Wave"),
+    CLASSIC("Classic Fade & Slide"),
 }
 
 val TopSize = stringPreferencesKey("topSize")
@@ -504,6 +505,7 @@ val HistoryDuration = floatPreferencesKey("historyDuration")
 
 val PlayerButtonsStyleKey = stringPreferencesKey("player_buttons_style")
 val PlayerBackgroundStyleKey = stringPreferencesKey("playerBackgroundStyle")
+val TrackTransitionStyleKey = stringPreferencesKey("trackTransitionStyle")
 val MiniPlayerBackgroundStyleKey = stringPreferencesKey("miniPlayerBackgroundStyle")
 val ShowLyricsKey = booleanPreferencesKey("showLyrics")
 val SwipeLyricsKey = booleanPreferencesKey("swipeLyrics")

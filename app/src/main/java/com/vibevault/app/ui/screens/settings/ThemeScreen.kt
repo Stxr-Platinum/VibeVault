@@ -88,6 +88,7 @@ import com.vibevault.app.constants.DynamicBackgroundKey
 import com.vibevault.app.constants.PureBlackKey
 import com.vibevault.app.constants.PureBlackMiniPlayerKey
 import com.vibevault.app.constants.SelectedThemeColorKey
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.theme.DefaultThemeColor
 import com.vibevault.app.ui.theme.VibeVaultColorScheme
 import com.vibevault.app.ui.theme.vivimusicTheme
@@ -218,7 +219,9 @@ fun PortraitThemeLayout(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(innerPadding),
+            .padding(top = innerPadding.calculateTopPadding())
+            .verticalScroll(rememberScrollState())
+            .padding(bottom = LocalBottomBarPadding.current + 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Spacer(modifier = Modifier.height(32.dp))
@@ -245,8 +248,6 @@ fun PortraitThemeLayout(
             selectedThemeColor = selectedThemeColor,
             onSelectedThemeColorChange = onSelectedThemeColorChange
         )
-
-        Spacer(modifier = Modifier.height(32.dp))
     }
 }
 
@@ -265,7 +266,7 @@ fun LandscapeThemeLayout(
     Row(
         modifier = Modifier
             .fillMaxSize()
-            .padding(innerPadding)
+            .padding(top = innerPadding.calculateTopPadding())
     ) {
         Column(
             modifier = Modifier
@@ -290,7 +291,7 @@ fun LandscapeThemeLayout(
                 .weight(0.6f)
                 .fillMaxHeight()
                 .verticalScroll(rememberScrollState())
-                .padding(end = 16.dp, top = 16.dp, bottom = 16.dp)
+                .padding(end = 16.dp, top = 16.dp, bottom = LocalBottomBarPadding.current + 16.dp)
         ) {
             ThemeControls(
                 darkMode = darkMode,
@@ -302,8 +303,6 @@ fun LandscapeThemeLayout(
                 selectedThemeColor = selectedThemeColor,
                 onSelectedThemeColorChange = onSelectedThemeColorChange
             )
-
-            Spacer(modifier = Modifier.height(80.dp))
         }
     }
 }

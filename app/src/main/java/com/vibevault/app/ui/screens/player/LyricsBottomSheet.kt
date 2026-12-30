@@ -1,8 +1,6 @@
 package com.vibevault.app.ui.screens.player
 
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lyrics
 import androidx.compose.material3.*
@@ -15,6 +13,7 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.vibevault.app.domain.model.Track
+import com.vibevault.app.ui.components.FloatingFrostedBottomSheet
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -23,16 +22,7 @@ fun LyricsBottomSheet(
     viewModel: com.vibevault.app.ui.viewmodel.PlayerViewModel = androidx.lifecycle.viewmodel.compose.viewModel(),
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        containerColor = Color(0xFF141414),
-        dragHandle = {
-            BottomSheetDefaults.DragHandle(color = Color.White.copy(alpha = 0.4f))
-        }
-    ) {
+    FloatingFrostedBottomSheet(onDismissRequest = onDismiss) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()

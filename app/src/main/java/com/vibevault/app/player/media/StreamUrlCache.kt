@@ -5,6 +5,32 @@
 
 package com.vibevault.app.player.media
 
+private const val STREAM_KEY_PREFIX = "vibevault:stream:"
+private const val EXPIRY_MARGIN_MS = 30_000L
+private val EXPIRE_PARAM = Regex("[?&/]expire[=/](\\d+)")
+
+/** The one key for a track's cached URL and cached bytes. Accepts raw ids, "track/<id>", URLs and existing keys. */
+internal fun streamCacheKey(id: String): String {
+    val raw = id.removePrefix(STREAM_KEY_PREFIX).trim()
+    return STREAM_KEY_PREFIX + if ("://" in raw) raw else raw.substringAfterLast('/')
+}
+
+internal fun isPlayableStreamUrl(url: String, nowMillis: Long): Boolean {
+    if (!url.startsWith("https://", ignoreCase = true) && !url.startsWith("http://", ignoreCase = true)) return false
+    val expireSeconds = EXPIRE_PARAM.find(url)?.groupValues?.get(1)?.toLongOrNull() ?: return true
+    return expireSeconds * 1_000L > nowMillis + EXPIRY_MARGIN_MS
+}
+
+/** Identifies the audio file behind [url], ignoring host, expiry and signature, so bytes of two files never mix. */
+internal fun streamSourceTag(url: String): String {
+    val query = url.substringAfter('?', "")
+    if ("googlevideo.com" in url.substringBefore('?')) {
+        val params = query.split('&').associate { it.substringBefore('=') to it.substringAfter('=', "") }
+        return "yt:${params["itag"]}:${params["clen"] ?: params["lmt"]}"
+    }
+    return url.substringBefore('?').substringAfter("://").substringAfter('/')
+}
+
 internal data class CachedStreamUrl(
     val url: String,
     val requestHeaders: Map<String, String>,
@@ -33,10 +59,12 @@ internal class StreamUrlCache(
 
     operator fun get(mediaId: String): CachedStreamUrl? =
         synchronized(entries) {
-            val entry = entries[mediaId] ?: return@synchronized null
-            if (entry.expiresAtMillis <= currentTimeMillis()) {
-                entries.remove(mediaId)
-                advanceGeneration(mediaId)
+            val key = streamCacheKey(mediaId)
+            val entry = entries[key] ?: return@synchronized null
+            val now = currentTimeMillis()
+            if (entry.expiresAtMillis <= now || !isPlayableStreamUrl(entry.stream.url, now)) {
+                entries.remove(key)
+                advanceGeneration(key)
                 null
             } else {
                 entry.stream
@@ -44,10 +72,10 @@ internal class StreamUrlCache(
         }
 
     fun clientName(mediaId: String): String? =
-        synchronized(entries) { entries[mediaId]?.stream?.clientName }
+        synchronized(entries) { entries[streamCacheKey(mediaId)]?.stream?.clientName }
 
     fun generation(mediaId: String): Long =
-        synchronized(entries) { generations[mediaId] ?: 0L }
+        synchronized(entries) { generations[streamCacheKey(mediaId)] ?: 0L }
 
     fun put(
         mediaId: String,
@@ -58,14 +86,16 @@ internal class StreamUrlCache(
         expectedGeneration: Long = generation(mediaId),
     ): Boolean {
         val now = currentTimeMillis()
+        if (!isPlayableStreamUrl(url, now)) return false
+        val key = streamCacheKey(mediaId)
         val ttlMillis = expiresInSeconds.coerceAtLeast(0).toLong() * 1_000L
         val expiresAtMillis =
             runCatching { Math.addExact(now, ttlMillis) }
                 .getOrDefault(Long.MAX_VALUE)
 
         synchronized(entries) {
-            if ((generations[mediaId] ?: 0L) != expectedGeneration) return false
-            entries[mediaId] =
+            if ((generations[key] ?: 0L) != expectedGeneration) return false
+            entries[key] =
                 Entry(
                     stream = CachedStreamUrl(url, requestHeaders.toMap(), clientName),
                     expiresAtMillis = expiresAtMillis,
@@ -75,9 +105,10 @@ internal class StreamUrlCache(
     }
 
     fun invalidate(mediaId: String) {
+        val key = streamCacheKey(mediaId)
         synchronized(entries) {
-            entries.remove(mediaId)
-            advanceGeneration(mediaId)
+            entries.remove(key)
+            advanceGeneration(key)
         }
     }
 
@@ -93,7 +124,7 @@ internal class StreamUrlCache(
         }
     }
 
-    private fun advanceGeneration(mediaId: String) {
-        generations[mediaId] = (generations[mediaId] ?: 0L) + 1L
+    private fun advanceGeneration(key: String) {
+        generations[key] = (generations[key] ?: 0L) + 1L
     }
 }

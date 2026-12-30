@@ -38,7 +38,6 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Person
-import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -75,7 +74,9 @@ import com.music.innertube.models.AlbumItem
 import com.vibevault.app.constants.ReduceDynamicBlurKey
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.ui.components.ArtworkWash
+import com.vibevault.app.ui.components.FloatingFrostedDropdownMenu
 import com.vibevault.app.ui.components.FrostedTopBar
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.NavigationTitle
 import com.vibevault.app.ui.components.TopFadeBlur
 import com.vibevault.app.ui.components.detailSkeleton
@@ -282,7 +283,7 @@ fun ArtistScreen(
             // ── Layer 3: Lazy list content ───────────────────────────────────────
             LazyColumn(
                 state = lazyListState,
-                contentPadding = PaddingValues(bottom = 120.dp),
+                contentPadding = PaddingValues(bottom = LocalBottomBarPadding.current + 16.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
             // ── Large Artist Header ─────────────────────────────────────
@@ -872,7 +873,7 @@ private fun CompactArtistSongRow(
                 modifier = Modifier.size(20.dp)
             )
 
-            DropdownMenu(
+            FloatingFrostedDropdownMenu(
                 expanded = showMenu,
                 onDismissRequest = { showMenu = false }
             ) {

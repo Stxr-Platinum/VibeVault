@@ -211,6 +211,7 @@ class SessionManager @Inject constructor(
     val spotifySpDc: String? get() = prefs.getString(KEY_SPOTIFY_SP_DC, null)
     val spotifySpKey: String? get() = prefs.getString(KEY_SPOTIFY_SP_KEY, null)
     val spotifyAccessToken: String? get() = prefs.getString(KEY_SPOTIFY_ACCESS_TOKEN, null)
+    val spotifyTokenExpiryMs: Long get() = prefs.getLong(KEY_SPOTIFY_EXPIRY, 0L)
     val isSpotifyExpired: Boolean get() {
         val expiry = prefs.getLong(KEY_SPOTIFY_EXPIRY, 0L)
         val now = System.currentTimeMillis()
@@ -393,13 +394,19 @@ class SessionManager @Inject constructor(
      * Refreshes the Spotify access token using the stored sp_dc cookie.
      */
     suspend fun refreshSpotifyToken(): String? {
-        Log.d("SpotifyDebug", "SessionManager: refreshSpotifyToken called using sp_dc cookie")
         val spDc = spotifySpDc ?: return null
+        return tokenRefresh.run(spDc) { fetchSpotifyToken(spDc) }
+    }
+
+    private suspend fun fetchSpotifyToken(spDc: String): String? {
+        Log.d("SpotifyDebug", "SessionManager: refreshSpotifyToken called using sp_dc cookie")
         val spKey = spotifySpKey.orEmpty()
         
         return try {
             val result = com.music.spotify.SpotifyAuth.fetchAccessToken(spDc, spKey)
             if (result.isSuccess) {
+                // Disconnected (or another account linked) while the request ran: its answer must not bring the session back.
+                if (spotifySpDc != spDc) return null
                 val internalToken = result.getOrThrow()
                 saveSpotifyCookieSession(
                     spDc = spDc,
@@ -419,6 +426,7 @@ class SessionManager @Inject constructor(
     }
 
     private val ioScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val tokenRefresh = com.vibevault.app.data.spotify.SingleFlight<String, String?>(ioScope)
 
     fun clearSession() {
         val spToken = spotifyAccessToken

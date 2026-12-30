@@ -1,0 +1,38 @@
+package com.music.spotify
+
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertThrows
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class SpotifyParsersTest {
+    private fun json(text: String) = Json.parseToJsonElement(text).jsonObject
+
+    private val song = """{"uri":"spotify:track:t1","name":"One","duration":{"totalMilliseconds":1500},
+        "artists":{"items":[{"uri":"spotify:artist:a1","profile":{"name":"Artist"}}]},
+        "albumOfTrack":{"uri":"spotify:album:b1","name":"Album","coverArt":{"sources":[{"url":"https://i.scdn.co/x","width":300,"height":300}]}}}"""
+
+    @Test fun `a search gives its songs and skips rows that are none`() {
+        val found = Spotify.parseTrackSearch(json("""{"data":{"searchV2":{"tracksV2":{"items":[{"item":{"data":$song}},{"item":{"data":{"__typename":"NotFound"}}},{}]}}}}"""))
+        assertEquals(listOf("t1"), found.map { it.id })
+        assertEquals("One", found.single().name)
+        assertEquals("Artist", found.single().artists.single().name)
+        assertEquals(1500, found.single().durationMs)
+    }
+
+    @Test fun `recent plays keep songs only, once each, in milliseconds`() {
+        fun row(uri: String) = """{"entity":{"data":{"uri":"$uri","identityTrait":{"name":"One","contributors":{"items":[{"name":"Artist","uri":"spotify:artist:a1"}]}},"consumptionExperienceTrait":{"duration":{"seconds":90}}}}}"""
+        val recent = Spotify.parseRecents(json("""{"data":{"lists":[{"items":{"items":[${row("spotify:track:t1")},${row("spotify:playlist:p")},${row("spotify:track:t1")}]}}]}}"""))
+        assertEquals(listOf("t1"), recent.map { it.id })
+        assertEquals(90_000, recent.single().durationMs)
+    }
+
+    @Test fun `an answer without data is an empty list, a missing artist an error`() {
+        assertTrue(Spotify.parseTrackSearch(json("{}")).isEmpty())
+        assertTrue(Spotify.parseRecents(json("""{"data":null}""")).isEmpty())
+        assertTrue(Spotify.parseCategories(json("""{"data":{}}""")).isEmpty())
+        assertThrows(Spotify.SpotifyException::class.java) { Spotify.parseArtistOverview(json("""{"data":{"artistUnion":null}}""")) }
+    }
+}

@@ -25,6 +25,10 @@ data class YouTubeClient(
     val requirePoToken: Boolean = false,
     val includeUserAgentInContext: Boolean = false,
 ) {
+    /** Browser and TV clients send Origin/Referer; native app clients never do. */
+    val isWeb: Boolean
+        get() = clientName.startsWith("WEB") || clientName.startsWith("TVHTML5") || clientName == "MWEB"
+
     fun toContext(locale: YouTubeLocale, visitorData: String?, dataSyncId: String?) = Context(
         thirdParty = if (isEmbedded) Context.ThirdParty(embedUrl = "https://www.reddit.com/") else null,
         client = Context.Client(

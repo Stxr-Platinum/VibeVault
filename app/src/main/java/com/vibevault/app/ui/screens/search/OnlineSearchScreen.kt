@@ -21,6 +21,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.music.innertube.YouTube
 import com.music.innertube.models.*
 import com.vibevault.app.domain.model.Track
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.viewmodel.OnlineSearchViewModel
 import com.vibevault.app.ui.components.songListSkeleton
 import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
@@ -56,7 +57,7 @@ fun OnlineSearchScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(androidx.compose.material3.MaterialTheme.colorScheme.background)
-                .padding(innerPadding)
+                .padding(top = innerPadding.calculateTopPadding())
         ) {
             Spacer(modifier = Modifier.height(16.dp))
             // Search Bar matching the search screen UI
@@ -127,13 +128,13 @@ fun OnlineSearchScreen(
             if (filter == null) {
                 if (viewModel.summaryPage == null) {
                     LazyColumn(
-                        contentPadding = PaddingValues(bottom = 120.dp, top = 8.dp)
+                        contentPadding = PaddingValues(bottom = LocalBottomBarPadding.current + 16.dp, top = 8.dp)
                     ) {
                         songListSkeleton(count = 8)
                     }
                 } else {
                     LazyColumn(
-                        contentPadding = PaddingValues(bottom = 120.dp, top = 8.dp)
+                        contentPadding = PaddingValues(bottom = LocalBottomBarPadding.current + 16.dp, top = 8.dp)
                     ) {
                         viewModel.summaryPage?.summaries?.forEach { summary ->
                             item {
@@ -153,13 +154,13 @@ fun OnlineSearchScreen(
             } else {
                 if (items.isEmpty()) {
                     LazyColumn(
-                        contentPadding = PaddingValues(bottom = 120.dp, top = 8.dp)
+                        contentPadding = PaddingValues(bottom = LocalBottomBarPadding.current + 16.dp, top = 8.dp)
                     ) {
                         songListSkeleton(count = 8)
                     }
                 } else {
                     LazyColumn(
-                        contentPadding = PaddingValues(bottom = 120.dp, top = 8.dp)
+                        contentPadding = PaddingValues(bottom = LocalBottomBarPadding.current + 16.dp, top = 8.dp)
                     ) {
                         items(items) { item ->
                             ytItemContent(item, onTrackClick, onPlaylistClick, onArtistClick, onSwipeToQueue)

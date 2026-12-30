@@ -11,6 +11,7 @@ import com.vibevault.app.data.remote.dto.LikeDto
 import com.vibevault.app.data.remote.dto.PlaylistDto
 import com.vibevault.app.data.remote.dto.PlaylistTrackDto
 import com.vibevault.app.core.session.SessionManager
+import com.vibevault.app.data.spotify.MyspotiRuntime
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -32,6 +33,7 @@ class SyncWorker(
         fun logDao(): LogDao
         fun postgrest(): Postgrest
         fun sessionManager(): SessionManager
+        fun myspotiRuntime(): MyspotiRuntime
     }
 
     companion object {
@@ -56,7 +58,9 @@ class SyncWorker(
         postgrest = entryPoint.postgrest()
         sessionManager = entryPoint.sessionManager()
 
-        val userId = sessionManager.userId ?: return Result.success()
+        val spotifyDone = entryPoint.myspotiRuntime().flushSync()
+
+        val userId = sessionManager.userId ?: return if (spotifyDone) Result.success() else retry()
 
         return try {
             syncLikes(userId)
@@ -64,13 +68,14 @@ class SyncWorker(
             syncPlaylistTracks()
             syncLogs(userId)
             Log.i(TAG, "Sync completed successfully")
-            Result.success()
+            if (spotifyDone) Result.success() else retry()
         } catch (e: Exception) {
             Log.e(TAG, "Sync failed, will retry", e)
-            if (runAttemptCount < 3) Result.retry()
-            else Result.failure()
+            retry()
         }
     }
+
+    private fun retry(): Result = if (runAttemptCount < 3) Result.retry() else Result.failure()
 
     private suspend fun syncLikes(userId: String) {
         val unsyncedLikes = likedSongDao.getUnsyncedLikes()
@@ -78,9 +83,10 @@ class SyncWorker(
 
         Log.d(TAG, "Syncing ${unsyncedLikes.size} liked song mutations")
 
-        for (song in unsyncedLikes) {
+        // In batches: a first import of Spotify's Liked Songs can be thousands.
+        for (songs in unsyncedLikes.chunked(100)) {
             postgrest.from("liked_songs").upsert(
-                listOf(
+                songs.map { song ->
                     LikeDto(
                         userId = userId,
                         trackId = song.id,
@@ -92,13 +98,12 @@ class SyncWorker(
                         isDeleted = song.isDeleted,
                         clientTimestamp = Instant.ofEpochMilli(song.clientTimestamp).toString()
                     )
-                )
+                }
             ) {
                 onConflict = "user_id, track_id"
             }
+            likedSongDao.markSynced(songs.map { it.id })
         }
-
-        likedSongDao.markSynced(unsyncedLikes.map { it.id })
     }
 
     private suspend fun syncPlaylists(userId: String) {

@@ -21,6 +21,8 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
+import com.vibevault.app.ui.components.DefaultDialog
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.UserAvatar
 import com.vibevault.app.ui.theme.*
 
@@ -54,72 +56,62 @@ fun ProfileScreen(
 
     // ── Delete Account Confirmation Dialog ──────────────────
     if (showDeleteDialog) {
-        AlertDialog(
-            onDismissRequest = {
-                showDeleteDialog = false
-                adminPassword = ""
-                viewModel.clearDeleteError()
-            },
-            containerColor = androidx.compose.material3.MaterialTheme.colorScheme.surface,
-            titleContentColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
-            textContentColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
+        val dismiss: () -> Unit = {
+            showDeleteDialog = false
+            adminPassword = ""
+            viewModel.clearDeleteError()
+        }
+        DefaultDialog(
+            onDismiss = dismiss,
             title = {
                 Text("Delete Account", style = MaterialTheme.typography.titleMedium)
             },
-            text = {
-                Column {
-                    Text(
-                        "This action is permanent and cannot be undone. Enter admin password to confirm.",
-                        style = MaterialTheme.typography.bodyMedium
-                    )
-                    Spacer(Modifier.height(16.dp))
-                    OutlinedTextField(
-                        value = adminPassword,
-                        onValueChange = {
-                            adminPassword = it
-                            viewModel.clearDeleteError()
-                        },
-                        label = { Text("Admin Password") },
-                        singleLine = true,
-                        visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
-                            unfocusedTextColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurface,
-                            focusedBorderColor = androidx.compose.material3.MaterialTheme.colorScheme.error,
-                            unfocusedBorderColor = androidx.compose.material3.MaterialTheme.colorScheme.outlineVariant,
-                            focusedLabelColor = androidx.compose.material3.MaterialTheme.colorScheme.error,
-                            unfocusedLabelColor = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant
-                        ),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    if (uiState.deleteError != null) {
-                        Spacer(Modifier.height(8.dp))
-                        Text(
-                            uiState.deleteError!!,
-                            color = androidx.compose.material3.MaterialTheme.colorScheme.error,
-                            style = MaterialTheme.typography.bodySmall
-                        )
-                    }
+            buttons = {
+                TextButton(onClick = dismiss) {
+                    Text("Cancel", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
-            },
-            confirmButton = {
                 Button(
                     onClick = { viewModel.deleteAccount(adminPassword) },
-                    colors = ButtonDefaults.buttonColors(containerColor = androidx.compose.material3.MaterialTheme.colorScheme.error)
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
-                    Text("Delete", color = androidx.compose.material3.MaterialTheme.colorScheme.onError)
+                    Text("Delete", color = MaterialTheme.colorScheme.onError)
                 }
             },
-            dismissButton = {
-                TextButton(onClick = {
-                    showDeleteDialog = false
-                    adminPassword = ""
+            horizontalAlignment = Alignment.Start
+        ) {
+            Text(
+                "This action is permanent and cannot be undone. Enter admin password to confirm.",
+                style = MaterialTheme.typography.bodyMedium
+            )
+            Spacer(Modifier.height(16.dp))
+            OutlinedTextField(
+                value = adminPassword,
+                onValueChange = {
+                    adminPassword = it
                     viewModel.clearDeleteError()
-                }) {
-                    Text("Cancel", color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant)
-                }
+                },
+                label = { Text("Admin Password") },
+                singleLine = true,
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    focusedBorderColor = MaterialTheme.colorScheme.error,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant,
+                    focusedLabelColor = MaterialTheme.colorScheme.error,
+                    unfocusedLabelColor = MaterialTheme.colorScheme.onSurfaceVariant
+                ),
+                modifier = Modifier.fillMaxWidth()
+            )
+            if (uiState.deleteError != null) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    uiState.deleteError!!,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
-        )
+        }
     }
 
     Column(
@@ -252,7 +244,7 @@ fun ProfileScreen(
             color = androidx.compose.material3.MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(bottom = 100.dp)
+                .padding(bottom = LocalBottomBarPadding.current + 16.dp)
                 .wrapContentWidth(Alignment.CenterHorizontally)
         )
     }

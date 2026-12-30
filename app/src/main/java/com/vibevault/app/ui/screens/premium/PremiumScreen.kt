@@ -35,7 +35,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
+import com.vibevault.app.ui.components.FloatingFrostedDialog
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.theme.*
 
 // ── Data classes ────────────────────────────────────────────
@@ -92,7 +93,7 @@ fun PremiumScreen(onBack: () -> Unit) {
     ) {
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(bottom = 100.dp)
+            contentPadding = PaddingValues(bottom = LocalBottomBarPadding.current + 16.dp)
         ) {
             // ── Hero Section ────────────────────────────────────
             item {
@@ -381,171 +382,164 @@ fun ReceiptSignatureDialog(
     var currentPoints by remember { mutableStateOf<List<Offset>>(emptyList()) }
     val hasSignature = paths.isNotEmpty() || currentPoints.isNotEmpty()
 
-    Dialog(onDismissRequest = onDismiss) {
-        Surface(
-            shape = RoundedCornerShape(20.dp),
-            color = Color(0xFF181818),
-            contentColor = Color.White,
-            modifier = Modifier.fillMaxWidth().padding(16.dp)
+    FloatingFrostedDialog(onDismissRequest = onDismiss) {
+        Column(
+            modifier = Modifier.padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
         ) {
-            Column(
-                modifier = Modifier.padding(20.dp),
-                horizontalAlignment = Alignment.CenterHorizontally
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Receipt Authorization",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = Color.White
-                    )
-                    IconButton(onClick = onDismiss) {
-                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.Gray)
-                    }
-                }
-
-                Spacer(Modifier.height(8.dp))
-
-                // Order summary
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = Color(0xFF242424)),
-                    shape = RoundedCornerShape(12.dp),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Column(Modifier.padding(16.dp)) {
-                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                            Text(plan.name, style = MaterialTheme.typography.bodyMedium, color = Color.LightGray)
-                            Text(plan.price, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = Color.White)
-                        }
-                        Spacer(Modifier.height(4.dp))
-                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                            Text("Estimated Tax (8%)", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
-                            Text("₹8.00", style = MaterialTheme.typography.bodySmall, color = Color.White)
-                        }
-                        Divider(Modifier.padding(vertical = 8.dp), color = Color.DarkGray)
-                        Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
-                            Text("Total", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color.White)
-                            Text(plan.price, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFF00E9FF))
-                        }
-                    }
-                }
-
-                Spacer(Modifier.height(16.dp))
-
                 Text(
-                    text = "Customer Signature",
-                    style = MaterialTheme.typography.labelLarge,
+                    text = "Receipt Authorization",
+                    style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                     color = Color.White
                 )
-                Text(
-                    text = "Sign below to authorize subscription",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = Color.Gray
-                )
+                IconButton(onClick = onDismiss) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.Gray)
+                }
+            }
 
-                Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(8.dp))
 
-                // Canvas for drawing signature
-                Box(
+            // Order summary
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color(0xFF242424)),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(Modifier.padding(16.dp)) {
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                        Text(plan.name, style = MaterialTheme.typography.bodyMedium, color = Color.LightGray)
+                        Text(plan.price, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold, color = Color.White)
+                    }
+                    Spacer(Modifier.height(4.dp))
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                        Text("Estimated Tax (8%)", style = MaterialTheme.typography.bodySmall, color = Color.Gray)
+                        Text("₹8.00", style = MaterialTheme.typography.bodySmall, color = Color.White)
+                    }
+                    Divider(Modifier.padding(vertical = 8.dp), color = Color.DarkGray)
+                    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween) {
+                        Text("Total", style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color.White)
+                        Text(plan.price, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold, color = Color(0xFF00E9FF))
+                    }
+                }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Text(
+                text = "Customer Signature",
+                style = MaterialTheme.typography.labelLarge,
+                fontWeight = FontWeight.Bold,
+                color = Color.White
+            )
+            Text(
+                text = "Sign below to authorize subscription",
+                style = MaterialTheme.typography.bodySmall,
+                color = Color.Gray
+            )
+
+            Spacer(Modifier.height(8.dp))
+
+            // Canvas for drawing signature
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(140.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(Color(0xFF101010))
+                    .border(1.dp, Color(0xFF00E9FF).copy(alpha = 0.5f), RoundedCornerShape(12.dp))
+            ) {
+                Canvas(
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .height(140.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(Color(0xFF101010))
-                        .border(1.dp, Color(0xFF00E9FF).copy(alpha = 0.5f), RoundedCornerShape(12.dp))
-                ) {
-                    Canvas(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                awaitEachGesture {
-                                    val down = awaitFirstDown()
-                                    var points = listOf(down.position)
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                val down = awaitFirstDown()
+                                var points = listOf(down.position)
+                                currentPoints = points
+                                down.consume()
+
+                                drag(down.id) { change ->
+                                    change.consume()
+                                    points = points + change.position
                                     currentPoints = points
-                                    down.consume()
-
-                                    drag(down.id) { change ->
-                                        change.consume()
-                                        points = points + change.position
-                                        currentPoints = points
-                                    }
-
-                                    if (points.isNotEmpty()) {
-                                        paths.add(points)
-                                        currentPoints = emptyList()
-                                    }
                                 }
-                            }
-                    ) {
-                        val strokeStyle = Stroke(
-                            width = 5.dp.toPx(),
-                            cap = StrokeCap.Round,
-                            join = StrokeJoin.Round
-                        )
 
-                        // Render finished paths
-                        paths.forEach { pts ->
-                            if (pts.size > 1) {
-                                val path = Path().apply {
-                                    moveTo(pts.first().x, pts.first().y)
-                                    for (i in 1 until pts.size) {
-                                        lineTo(pts[i].x, pts[i].y)
-                                    }
+                                if (points.isNotEmpty()) {
+                                    paths.add(points)
+                                    currentPoints = emptyList()
                                 }
-                                drawPath(path = path, color = Color(0xFF00E9FF), style = strokeStyle)
-                            } else if (pts.size == 1) {
-                                drawCircle(color = Color(0xFF00E9FF), radius = 3.dp.toPx(), center = pts.first())
                             }
                         }
+                ) {
+                    val strokeStyle = Stroke(
+                        width = 5.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round
+                    )
 
-                        // Render active drawing path
-                        if (currentPoints.size > 1) {
+                    // Render finished paths
+                    paths.forEach { pts ->
+                        if (pts.size > 1) {
                             val path = Path().apply {
-                                moveTo(currentPoints.first().x, currentPoints.first().y)
-                                for (i in 1 until currentPoints.size) {
-                                    lineTo(currentPoints[i].x, currentPoints[i].y)
+                                moveTo(pts.first().x, pts.first().y)
+                                for (i in 1 until pts.size) {
+                                    lineTo(pts[i].x, pts[i].y)
                                 }
                             }
                             drawPath(path = path, color = Color(0xFF00E9FF), style = strokeStyle)
-                        } else if (currentPoints.size == 1) {
-                            drawCircle(color = Color(0xFF00E9FF), radius = 3.dp.toPx(), center = currentPoints.first())
+                        } else if (pts.size == 1) {
+                            drawCircle(color = Color(0xFF00E9FF), radius = 3.dp.toPx(), center = pts.first())
                         }
                     }
 
-                    TextButton(
-                        onClick = {
-                            paths.clear()
-                            currentPoints = emptyList()
-                        },
-                        modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
-                    ) {
-                        Text("Clear", color = Color.Gray, fontSize = 11.sp)
+                    // Render active drawing path
+                    if (currentPoints.size > 1) {
+                        val path = Path().apply {
+                            moveTo(currentPoints.first().x, currentPoints.first().y)
+                            for (i in 1 until currentPoints.size) {
+                                lineTo(currentPoints[i].x, currentPoints[i].y)
+                            }
+                        }
+                        drawPath(path = path, color = Color(0xFF00E9FF), style = strokeStyle)
+                    } else if (currentPoints.size == 1) {
+                        drawCircle(color = Color(0xFF00E9FF), radius = 3.dp.toPx(), center = currentPoints.first())
                     }
                 }
 
-                Spacer(Modifier.height(16.dp))
-
-                Button(
-                    onClick = onConfirm,
-                    enabled = hasSignature,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFF00E9FF),
-                        contentColor = Color.Black,
-                        disabledContainerColor = Color.DarkGray
-                    ),
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.fillMaxWidth().height(48.dp)
+                TextButton(
+                    onClick = {
+                        paths.clear()
+                        currentPoints = emptyList()
+                    },
+                    modifier = Modifier.align(Alignment.TopEnd).padding(4.dp)
                 ) {
-                    Text(
-                        text = if (hasSignature) "CONFIRM & SUBSCRIBE" else "SIGN ABOVE TO PROCEED",
-                        fontWeight = FontWeight.Bold
-                    )
+                    Text("Clear", color = Color.Gray, fontSize = 11.sp)
                 }
+            }
+
+            Spacer(Modifier.height(16.dp))
+
+            Button(
+                onClick = onConfirm,
+                enabled = hasSignature,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = Color(0xFF00E9FF),
+                    contentColor = Color.Black,
+                    disabledContainerColor = Color.DarkGray
+                ),
+                shape = RoundedCornerShape(24.dp),
+                modifier = Modifier.fillMaxWidth().height(48.dp)
+            ) {
+                Text(
+                    text = if (hasSignature) "CONFIRM & SUBSCRIBE" else "SIGN ABOVE TO PROCEED",
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     }

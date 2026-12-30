@@ -22,6 +22,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.vibevault.app.domain.model.Track
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.screens.library.LibraryViewModel
 import com.vibevault.app.ui.theme.*
 
@@ -38,7 +39,7 @@ fun LikedSongsScreen(
 
     LazyColumn(
         modifier = Modifier.fillMaxSize().background(androidx.compose.material3.MaterialTheme.colorScheme.background),
-        contentPadding = PaddingValues(bottom = 100.dp)
+        contentPadding = PaddingValues(bottom = LocalBottomBarPadding.current + 16.dp)
     ) {
         item {
             Box(

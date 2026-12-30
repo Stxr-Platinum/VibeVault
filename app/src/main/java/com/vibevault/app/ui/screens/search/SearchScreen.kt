@@ -41,6 +41,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.vibevault.app.domain.model.Track
+import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.haptics.Haptic
 import com.vibevault.app.ui.haptics.rememberHaptics
 import com.vibevault.app.ui.screens.search.suggestions.OnlineSearchSuggestionViewModel
@@ -160,7 +161,7 @@ fun SearchScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .background(MaterialTheme.colorScheme.background),
-                    contentPadding = PaddingValues(bottom = 120.dp)
+                    contentPadding = PaddingValues(bottom = LocalBottomBarPadding.current + 16.dp)
                 ) {
                     // 1. "Jump Back In" Section (Listening History)
                     if (query.isEmpty() && jumpBackInTracks.isNotEmpty()) {
@@ -439,7 +440,7 @@ fun SearchScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .background(MaterialTheme.colorScheme.background)
-                .padding(innerPadding)
+                .padding(top = innerPadding.calculateTopPadding())
         ) {
             SuggestionsTabContent(
                 viewModel = suggestionsViewModel,
@@ -452,7 +453,7 @@ fun SearchScreen(
                 onArtistClick = { artistName ->
                     onArtistClick(artistName)
                 },
-                contentPadding = PaddingValues(bottom = 120.dp)
+                contentPadding = PaddingValues(bottom = LocalBottomBarPadding.current + 16.dp)
             )
         }
     }

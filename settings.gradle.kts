@@ -38,6 +38,8 @@ dependencyResolutionManagement {
     }
 }
 
+enableFeaturePreview("TYPESAFE_PROJECT_ACCESSORS")
+
 rootProject.name = "VibeVault"
 include(":app")
 include(":innertube")

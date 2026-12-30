@@ -32,7 +32,6 @@ object Immersive {
 
     val Gutter = 20.dp
     val RowHeight = 60.dp
-    val BottomChrome = 170.dp
 }
 
 fun Modifier.glass(shape: Shape = CircleShape): Modifier =

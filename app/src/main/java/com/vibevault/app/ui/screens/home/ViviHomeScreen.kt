@@ -61,6 +61,9 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import com.vibevault.app.ui.components.DefaultDialog
+import com.vibevault.app.ui.components.LocalBottomBarPadding
+import com.vibevault.app.ui.immersive.shell.immersiveChromeScroll
 import dev.chrisbanes.haze.HazeState
 import dev.chrisbanes.haze.hazeSource
 import com.vibevault.app.ui.components.FrostedTopBar
@@ -162,11 +165,13 @@ fun ViviHomeScreen(
     }
 
     if (showSpotifyDisconnectConfirm) {
-        androidx.compose.material3.AlertDialog(
-            onDismissRequest = { showSpotifyDisconnectConfirm = false },
+        DefaultDialog(
+            onDismiss = { showSpotifyDisconnectConfirm = false },
             title = { Text("Disconnect Spotify") },
-            text = { Text("Are you sure you want to disconnect your Spotify account?") },
-            confirmButton = {
+            buttons = {
+                androidx.compose.material3.TextButton(onClick = { showSpotifyDisconnectConfirm = false }) {
+                    Text("Cancel")
+                }
                 androidx.compose.material3.TextButton(
                     onClick = {
                         viewModel.disconnectSpotify()
@@ -176,13 +181,10 @@ fun ViviHomeScreen(
                 ) {
                     Text("Disconnect", color = MaterialTheme.colorScheme.error)
                 }
-            },
-            dismissButton = {
-                androidx.compose.material3.TextButton(onClick = { showSpotifyDisconnectConfirm = false }) {
-                    Text("Cancel")
-                }
             }
-        )
+        ) {
+            Text("Are you sure you want to disconnect your Spotify account?")
+        }
     }
 
     PullToRefreshBox(
@@ -221,8 +223,8 @@ fun ViviHomeScreen(
             ) {
                 LazyColumn(
                     state = lazyListState,
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(top = topBarHeight() + 8.dp, bottom = 120.dp)
+                    modifier = Modifier.fillMaxSize().immersiveChromeScroll(),
+                    contentPadding = PaddingValues(top = topBarHeight() + 8.dp, bottom = LocalBottomBarPadding.current + 16.dp)
                 ) {
                 // ── 1. Category Filter Chips ──────────────────────────
                 item(key = "chips_row") {
@@ -712,11 +714,6 @@ fun ViviHomeScreen(
                             }
                         }
                     }
-                }
-
-                // ── Bottom Spacer ──────────────────────────
-                item(key = "bottom_spacer") {
-                    Spacer(modifier = Modifier.height(100.dp))
                 }
             }
         }

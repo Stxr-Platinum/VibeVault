@@ -18,7 +18,9 @@ import com.vibevault.app.data.youtube.YTPlayerUtils
 import com.vibevault.app.network.StreamNetwork
 import com.vibevault.app.player.media.ChunkedDataSource
 import com.vibevault.app.player.media.httpResponseCodeOf
+import com.vibevault.app.player.media.StreamSourceChangedException
 import com.vibevault.app.player.media.shouldSkipPassthroughFallback
+import com.vibevault.app.player.media.streamCacheKey
 import dagger.Module
 import dagger.Provides
 import dagger.hilt.InstallIn
@@ -97,12 +99,17 @@ object MediaModule {
 
         val resolvingFactory = androidx.media3.datasource.ResolvingDataSource.Factory(
             chunkedDataSourceFactory,
-            streamResolver
+            streamResolver::resolveForPlayback
         )
 
         val cacheDataSourceFactory = androidx.media3.datasource.cache.CacheDataSource.Factory()
             .setCache(cache)
             .setUpstreamDataSourceFactory(resolvingFactory)
+            .setCacheKeyFactory { dataSpec ->
+                val id = dataSpec.key
+                    ?: dataSpec.uri.takeIf { it.scheme == "vibevault" }?.getQueryParameter("id")?.takeIf { it.isNotBlank() }
+                id?.let(::streamCacheKey) ?: dataSpec.uri.toString()
+            }
             .setFlags(androidx.media3.datasource.cache.CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
 
         val extractorsFactory = androidx.media3.extractor.ExtractorsFactory {
@@ -118,7 +125,8 @@ object MediaModule {
             extractorsFactory
         ).setLoadErrorHandlingPolicy(object : DefaultLoadErrorHandlingPolicy() {
             override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorHandlingPolicy.LoadErrorInfo): Long {
-                if (shouldSkipPassthroughFallback(httpResponseCodeOf(loadErrorInfo.exception)) ||
+                if (loadErrorInfo.exception is StreamSourceChangedException ||
+                    shouldSkipPassthroughFallback(httpResponseCodeOf(loadErrorInfo.exception)) ||
                     loadErrorInfo.errorCount > 1
                 ) {
                     return C.TIME_UNSET

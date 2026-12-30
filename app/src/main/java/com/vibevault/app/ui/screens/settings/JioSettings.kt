@@ -22,7 +22,6 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
@@ -36,6 +35,8 @@ import com.vibevault.app.R
 import com.vibevault.app.constants.EnableSaavnStreamingKey
 import com.vibevault.app.constants.SaavnAudioQuality
 import com.vibevault.app.constants.SaavnAudioQualityKey
+import com.vibevault.app.ui.components.LocalBottomBarPadding
+import com.vibevault.app.ui.components.SettingsSwitch
 import com.vibevault.app.utils.rememberEnumPreference
 import com.vibevault.app.utils.rememberPreference
 
@@ -67,9 +68,9 @@ fun JioSettings(
     ) { paddingValues ->
         Column(
             modifier = Modifier
-                .padding(paddingValues)
+                .padding(top = paddingValues.calculateTopPadding())
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 16.dp)
+                .padding(start = 16.dp, end = 16.dp, bottom = LocalBottomBarPadding.current + 16.dp)
         ) {
             Text(
                 text = stringResource(R.string.enable_saavn_streaming_desc),
@@ -111,7 +112,7 @@ fun JioSettings(
                         style = MaterialTheme.typography.titleMedium,
                         color = contentColor
                     )
-                    Switch(
+                    SettingsSwitch(
                         checked = saavnEnabled,
                         onCheckedChange = onSaavnEnabledChange
                     )
@@ -164,8 +165,6 @@ fun JioSettings(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-
-            Spacer(modifier = Modifier.height(36.dp))
         }
     }
 }

@@ -5,6 +5,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.vibevault.app.data.remote.api.SpotifyApiService
 import com.vibevault.app.data.remote.dto.SpotifySearchResponse
+import com.vibevault.app.data.spotify.replaceWithSpotifyMatches
+import com.vibevault.app.data.spotify.strictSpotifyOnly
 import com.vibevault.app.domain.model.*
 import com.vibevault.app.domain.repository.MusicRepository
 import com.vibevault.app.data.local.entity.PlaylistEntity
@@ -204,9 +206,33 @@ class HomeViewModel @Inject constructor(
             Log.d("SpotifyDebug", "HomeVM: Triggering cache-first load.")
             refresh(force = false)
         }
+        viewModelScope.launch {
+            sessionManager.isSpotifyConnected.drop(1).collect {
+                // The two catalogues do not mix: what the other one filled is replaced.
+                spotifyPool = null
+                _trendingTracks.value = emptyList()
+                fetchTrending()
+            }
+        }
     }
 
     // 3. Methods
+
+    @Volatile private var spotifyPool: List<Track>? = null
+
+    /** The account's own songs, to stand in for Home tracks that Spotify does not have. */
+    private suspend fun spotifyPool(): List<Track> = spotifyPool ?: run {
+        val recent = musicRepository.getSpotifyRecentlyPlayed().firstOrNull().orEmpty()
+        val liked = musicRepository.getLikedTracks().firstOrNull().orEmpty()
+        (recent + liked).strictSpotifyOnly(true).distinctBy { it.id }.also { if (it.isNotEmpty()) spotifyPool = it }
+    }
+
+    /** Spotify connected: matches replace the tracks of other platforms, and the pool fills the gaps the rest leaves. */
+    private suspend fun List<Track>.forHome(): List<Track> {
+        if (!sessionManager.isSpotifyConnected.value) return this
+        val pool = spotifyPool()
+        return (replaceWithSpotifyMatches(pool, connected = true) + pool).distinctBy { it.id }.take(size)
+    }
 
     fun disconnectSpotify() {
         val currentToken = sessionManager.spotifyAccessToken
@@ -245,7 +271,8 @@ class HomeViewModel @Inject constructor(
         if (cachedTrendingJson != null) {
             try {
                 val type = object : com.google.gson.reflect.TypeToken<List<Track>>() {}.type
-                val cachedTracks: List<Track> = gson.fromJson(cachedTrendingJson, type)
+                val cachedTracks = gson.fromJson<List<Track>>(cachedTrendingJson, type)
+                    .strictSpotifyOnly(sessionManager.isSpotifyConnected.value)
                 if (cachedTracks.isNotEmpty()) {
                     _trendingTracks.value = cachedTracks
                 }
@@ -264,9 +291,9 @@ class HomeViewModel @Inject constructor(
 
         // Keep flows updated in background
         viewModelScope.launch {
-            musicRepository.getRecentlyPlayed(28).collect { tracks ->
+            combine(musicRepository.getRecentlyPlayed(28), sessionManager.isSpotifyConnected) { tracks, _ -> tracks }.collect { tracks ->
                 if (tracks.isNotEmpty()) {
-                    val distinct = tracks.distinctBy { it.id }
+                    val distinct = tracks.distinctBy { it.id }.forHome()
                     _keepListening.value = distinct
                     _recentlyPlayed.value = distinct.take(10)
                     loadSimilarRecommendations(distinct)
@@ -353,7 +380,7 @@ class HomeViewModel @Inject constructor(
                 }
             }
             if (combined.isNotEmpty()) {
-                val finalTracks = combined.distinctBy { it.title }.shuffled().take(20)
+                val finalTracks = combined.strictSpotifyOnly(sessionManager.isSpotifyConnected.value).distinctBy { it.title }.shuffled().take(20)
                 _trendingTracks.value = finalTracks
                 prefs.edit().putString("trending_tracks", gson.toJson(finalTracks)).apply()
                 return
@@ -395,7 +422,7 @@ class HomeViewModel @Inject constructor(
                     SimilarRecommendation(
                         title = artist,
                         imageUrl = sampleTrack.albumImageUrl,
-                        items = tracks.distinctBy { it.id }.take(10)
+                        items = tracks.strictSpotifyOnly(sessionManager.isSpotifyConnected.value).distinctBy { it.id }.take(10)
                     )
                 )
             }
@@ -421,6 +448,7 @@ class HomeViewModel @Inject constructor(
             .distinctBy { it.id }
             .shuffled()
             .take(20)
+            .forHome()
 
         val finalPicks = combined.ifEmpty { recentTracks.shuffled().take(20) }
         _quickPicks.value = finalPicks

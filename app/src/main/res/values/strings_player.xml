@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="animated_cover_art">Animated cover art</string>
+    <string name="animated_cover_art_desc">Play the looping album video in the player when one exists. Looks up the artist and title on Apple Music.</string>
+    <string name="track_transition">Track transition</string>
+</resources>

@@ -100,6 +100,7 @@ android {
             excludes += "META-INF/NOTICE.md"
             excludes += "META-INF/CONTRIBUTORS.md"
             excludes += "META-INF/LICENSE.md"
+            excludes += "META-INF/versions/9/OSGI-INF/MANIFEST.MF"
         }
     }
 }
@@ -138,6 +139,7 @@ dependencies {
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.core.splashscreen)
     implementation(libs.androidx.browser)
+    implementation(libs.androidx.webkit)
 
     // ── Compose (BOM-managed) ──────────────────────────────
     implementation(platform(libs.androidx.compose.bom))
@@ -167,6 +169,7 @@ dependencies {
 
     // ── Media3 (ExoPlayer + MediaSession) ──────────────────
     implementation(libs.media3.exoplayer)
+    implementation(libs.media3.exoplayer.hls)
     implementation(libs.media3.session)
     implementation(libs.media3.ui)
     implementation(libs.media3.datasource.okhttp)
@@ -183,20 +186,27 @@ dependencies {
     implementation(libs.ktor.client.okhttp)
     implementation(libs.ktor.client.websockets)
 
+    // ── Spotify web engine transport ───────────────────────
+    implementation(platform(libs.okhttp.bom))
+    implementation(libs.okhttp)
+    implementation(libs.okhttp.brotli)
+    implementation(libs.okhttp.zstd)
+    implementation(libs.play.services.cronet)
+
     // ── Serialization & Protobuf ──────────────────────────────────────
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.protobuf.javalite)
     implementation(libs.protobuf.kotlin.lite)
-    implementation(project(":innertube"))
-    implementation(project(":lrclib"))
-    implementation(project(":kugou"))
-    implementation(project(":betterlyrics"))
-    implementation(project(":simpmusic"))
-    implementation(project(":youlyplus"))
-    implementation(project(":paxsenixlyrics"))
-    implementation(project(":musixmatch"))
-    implementation(project(":jiosaavn"))
-    implementation(project(":spotify"))
+    implementation(projects.innertube)
+    implementation(projects.lrclib)
+    implementation(projects.kugou)
+    implementation(projects.betterlyrics)
+    implementation(projects.simpmusic)
+    implementation(projects.youlyplus)
+    implementation(projects.paxsenixlyrics)
+    implementation(projects.musixmatch)
+    implementation(projects.jiosaavn)
+    implementation(projects.spotify)
 
     // ── Coroutines ─────────────────────────────────────────
     implementation(libs.kotlinx.coroutines.android)
