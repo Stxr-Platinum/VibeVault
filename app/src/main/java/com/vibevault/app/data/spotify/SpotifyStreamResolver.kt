@@ -7,7 +7,6 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.withContext
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.json.Json
 import java.io.File
@@ -53,12 +52,6 @@ class SpotifyStreamResolver internal constructor(
                 oldValue ?: throw e
             }
         } as T
-
-    suspend fun clear() = withContext(Dispatchers.IO) {
-        synchronized(memory) { memory.clear(); memoryBytes = 0 }
-        dir.listFiles()?.forEach { it.delete() }
-        Unit
-    }
 
     private fun read(key: String): Entry? {
         synchronized(memory) { memory[key] }?.let { return it }

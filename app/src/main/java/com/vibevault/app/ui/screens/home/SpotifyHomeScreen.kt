@@ -545,14 +545,6 @@ fun SpotifyHomeScreen(
                 }
             }
 
-            // The feed fades out toward the status bar, under the glass header.
-            Box(
-                Modifier
-                    .fillMaxWidth()
-                    .height(immersiveHeaderContentPadding())
-                    .background(Brush.verticalGradient(listOf(bgColor.copy(alpha = 0.85f), Color.Transparent)))
-            )
-
             ImmersiveFloatingHeader(
                 title = greeting,
                 collapse = rememberTopBarCollapse(listState, 24.dp),

@@ -116,7 +116,12 @@ object MediaModule {
             arrayOf(
                 androidx.media3.extractor.mkv.MatroskaExtractor(),        // .webm / Opus
                 androidx.media3.extractor.mp4.FragmentedMp4Extractor(),   // fragmented .mp4 / AAC (YouTube)
-                androidx.media3.extractor.mp4.Mp4Extractor()              // regular .mp4 / AAC (JioSaavn)
+                androidx.media3.extractor.mp4.Mp4Extractor(),             // regular .mp4 / AAC (JioSaavn)
+                androidx.media3.extractor.flac.FlacExtractor(),           // the rest: what add-ons serve
+                androidx.media3.extractor.ogg.OggExtractor(),
+                androidx.media3.extractor.wav.WavExtractor(),
+                androidx.media3.extractor.ts.AdtsExtractor(),
+                androidx.media3.extractor.mp3.Mp3Extractor()
             )
         }
 

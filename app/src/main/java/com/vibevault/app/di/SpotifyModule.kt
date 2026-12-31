@@ -1,6 +1,7 @@
 package com.vibevault.app.di
 
 import com.vibevault.app.core.session.SessionManager
+import com.vibevault.app.data.sources.SourceRegistry
 import com.vibevault.app.data.spotify.MyspotiRuntime
 import com.vibevault.app.data.spotify.WebPlaybackEngine
 import com.vibevault.app.player.QueueManager
@@ -24,10 +25,11 @@ object SpotifyModule {
         runtime: MyspotiRuntime,
         queueManager: QueueManager,
         sessionManager: SessionManager,
+        sources: SourceRegistry,
     ): WebPlaybackEngine = WebPlaybackEngine(
         webProvider = { runtime.host },
         queue = queueManager,
-        isConnected = sessionManager.isSpotifyConnected,
+        isConnected = sources.spotifyPlays,
         spDc = { sessionManager.spotifySpDc },
         scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
     )

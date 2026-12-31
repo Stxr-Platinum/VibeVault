@@ -693,6 +693,16 @@ object Spotify {
         parseSong(response.at("data.trackUnion")) ?: throw SpotifyException(404, "No such track")
     }
 
+    /** The looping video Spotify shows behind this song, or null when it has none. */
+    suspend fun canvas(trackId: String): Result<String?> = runCatching {
+        parseCanvas(graphqlPost("canvas", buildJsonObject { put("trackUri", "spotify:track:$trackId") }))
+    }
+
+    internal fun parseCanvas(response: JsonObject): String? {
+        val union = response.at("data.trackUnion") ?: throw SpotifyException(404, "No such track")
+        return union.obj("canvas")?.takeIf { it.str("type") != "IMAGE" }?.str("url")?.takeIf { it.startsWith("https://") }
+    }
+
     suspend fun albumTracks(albumId: String, limit: Int = 50, offset: Int = 0): Result<List<SpotifyTrack>> = runCatching {
         val album = graphqlPost("getAlbum", buildJsonObject {
             put("uri", "spotify:album:$albumId")

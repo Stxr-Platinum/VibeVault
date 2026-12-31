@@ -128,6 +128,8 @@ interface WebPlayer {
     suspend fun resume(): Boolean
     suspend fun seekTo(positionMs: Long): Boolean
     suspend fun setVolume(level: Float): Boolean
+    /** The page answers a call it needs nothing for; a frozen one does not. */
+    suspend fun isAlive(): Boolean
     /** Loads the page again: the only way out once an ad is its current song. */
     fun reload()
 }
@@ -175,6 +177,7 @@ class WebPlayerHost(
     private var deviceJoined = false
     private var loginIdentity = false
     private var pageFailures = 0
+    private var loadStartedAt = 0L
     private var mainFrameFailed = false
     private var playerStarted = false
     private var signInCheck: Job? = null
@@ -224,6 +227,8 @@ class WebPlayerHost(
             view = null
             _loginRequired.value = false
             _playbackState.value = null
+            // The next account may have another language.
+            roots.edit().remove(ROOT_KEY).apply()
             AdBlock.premium = null
             AdBlock.ahead.value = null
             networkCallback?.let { runCatching { connectivity?.unregisterNetworkCallback(it) } }
@@ -232,9 +237,6 @@ class WebPlayerHost(
             main.removeCallbacks(loadTimeout)
         }
     }
-
-    /** The pages and pictures kept on disk; the sign-in is a cookie and stays. */
-    fun clearCache() { view?.clearCache(true) }
 
     private fun destroy(old: WebView) {
         (old.parent as? ViewGroup)?.removeView(old)
@@ -247,10 +249,19 @@ class WebPlayerHost(
         val v = view ?: return
         mainFrameFailed = false
         main.removeCallbacks(retryPage)
-        v.loadUrl(PLAYER_URL)
+        loadStartedAt = SystemClock.elapsedRealtime()
+        v.loadUrl(playerRoot())
         main.removeCallbacks(loadTimeout)
         main.postDelayed(loadTimeout, PAGE_LOAD_TIMEOUT_MS)
     }
+
+    private val roots by lazy { context.getSharedPreferences("web_player", Context.MODE_PRIVATE) }
+
+    /**
+     * Where Spotify sends "/" for this account's language (".../intl-fr/"), learnt from the last
+     * load and asked for directly: the redirect costs a whole navigation on every start.
+     */
+    private fun playerRoot(): String = roots.getString(ROOT_KEY, null)?.takeIf(PLAYER_ROOT::matches) ?: PLAYER_URL
 
     /** A new WebView in the same place: one whose renderer died can never be used again. */
     private fun rebuild(why: String) {
@@ -430,6 +441,7 @@ class WebPlayerHost(
             val login = isLoginUrl(url)
             if (login) { main.removeCallbacks(loadTimeout); _loginRequired.value = true }
             if (!url.startsWith(PLAYER_URL)) return
+            if (PLAYER_ROOT.matches(url) && url != roots.getString(ROOT_KEY, null)) roots.edit().putString(ROOT_KEY, url).apply()
             // Signed in: the player gets its desktop identity back (the change loads the page again).
             if (loginIdentity) { _loginRequired.value = false; main.post { if (loginIdentity) { useIdentity(v, login = false); loadPlayer() } }; return }
             armChannels(v, renew = true)
@@ -570,7 +582,11 @@ class WebPlayerHost(
         }
     }
 
-    private fun updateReady() { _isReady.value = bridgeReady && signedIn && deviceJoined }
+    private fun updateReady() {
+        val ready = bridgeReady && signedIn && deviceJoined
+        if (ready && !_isReady.value) Logbook.log("web player ready ${SystemClock.elapsedRealtime() - loadStartedAt} ms after its page was asked for")
+        _isReady.value = ready
+    }
 
     // --- bridge ---------------------------------------------------------------
 
@@ -595,7 +611,7 @@ class WebPlayerHost(
     }
 
     /** Calls one of the bridge's commands and waits for its answer. */
-    suspend fun call(method: String, args: JsonObject = JsonObject(emptyMap()), timeoutMs: Long = 15_000): JsonElement = withContext(Dispatchers.Main.immediate) {
+    suspend fun call(method: String, args: JsonObject = JsonObject(emptyMap()), timeoutMs: Long = CALL_TIMEOUT_MS): JsonElement = withContext(Dispatchers.Main.immediate) {
         val v = view
         check(v != null && bridgeReady) { "web player not ready" }
         val id = callIds.incrementAndGet()
@@ -612,8 +628,8 @@ class WebPlayerHost(
         }
     }
 
-    private suspend fun command(method: String, args: JsonObject = JsonObject(emptyMap())): Boolean = try {
-        call(method, args)
+    private suspend fun command(method: String, args: JsonObject = JsonObject(emptyMap()), timeoutMs: Long = CALL_TIMEOUT_MS): Boolean = try {
+        call(method, args, timeoutMs)
         true
     } catch (e: CancellationException) {
         throw e
@@ -637,6 +653,7 @@ class WebPlayerHost(
     override suspend fun resume() = command("player.resume")
     override suspend fun seekTo(positionMs: Long) = command("player.seek", buildJsonObject { put("positionMs", positionMs) })
     override suspend fun setVolume(level: Float) = command("volume.set", buildJsonObject { put("level", level.coerceIn(0f, 1f)) })
+    override suspend fun isAlive() = command("bridge.version", timeoutMs = PING_MS)
     override fun reload() {
         if (_loginRequired.value) return
         // At once: nothing more is to be sent to the old page.
@@ -669,6 +686,10 @@ class WebPlayerHost(
         private const val LOGIN_URL = "https://accounts.spotify.com/login?continue=https%3A%2F%2Fopen.spotify.com%2F"
         private const val LICENSE_PATH = "/widevine-license/v1/audio/license"
         private const val AD_SKIP_BEFORE_END_MS = 1_200L
+        private val PLAYER_ROOT = Regex("https://open\\.spotify\\.com/intl-[a-z]{2,3}(-[a-zA-Z]{2,4})?/")
+        private const val ROOT_KEY = "player_root"
+        private const val CALL_TIMEOUT_MS = 15_000L
+        private const val PING_MS = 3_000L
         private const val PAGE_LOAD_TIMEOUT_MS = 25_000L
         private const val START_WATCH_MS = 10_000L
         private const val JOIN_WAIT_MS = 5_000L

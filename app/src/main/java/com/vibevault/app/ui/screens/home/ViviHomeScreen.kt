@@ -43,8 +43,6 @@ import androidx.compose.foundation.pager.HorizontalPager
 import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -61,6 +59,7 @@ import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import com.vibevault.app.ui.components.SongMenuButton
 import com.vibevault.app.ui.components.DefaultDialog
 import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.immersive.shell.immersiveChromeScroll
@@ -571,6 +570,7 @@ fun ViviHomeScreen(
                                     onClick = {
                                         onTrackClick(track)
                                     },
+                                    onAddToQueue = onSwipeToQueue,
                                     modifier = Modifier.width(horizontalLazyGridItemWidth)
                                 )
                             }
@@ -616,6 +616,7 @@ fun ViviHomeScreen(
                                     onClick = {
                                         onTrackClick(track)
                                     },
+                                    onAddToQueue = onSwipeToQueue,
                                     modifier = Modifier.width(horizontalLazyGridItemWidth)
                                 )
                             }
@@ -709,6 +710,7 @@ fun ViviHomeScreen(
                                     onClick = {
                                         onTrackClick(track)
                                     },
+                                    onAddToQueue = onSwipeToQueue,
                                     modifier = Modifier.width(horizontalLazyGridItemWidth)
                                 )
                             }
@@ -869,6 +871,7 @@ fun SpeedDialCardItem(
 fun ViviSongListItem(
     track: Track,
     onClick: () -> Unit,
+    onAddToQueue: (Track) -> Unit,
     modifier: Modifier = Modifier,
     isLarge: Boolean = false,
     shape: Shape = RoundedCornerShape(16.dp)
@@ -923,13 +926,7 @@ fun ViviSongListItem(
                     overflow = TextOverflow.Ellipsis
                 )
             }
-            IconButton(onClick = { /* Menu */ }) {
-                Icon(
-                    imageVector = Icons.Default.MoreVert,
-                    contentDescription = "Options",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
+            SongMenuButton(track, onAddToQueue)
         }
     }
 }

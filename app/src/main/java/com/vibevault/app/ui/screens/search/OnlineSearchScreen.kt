@@ -21,6 +21,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import com.music.innertube.YouTube
 import com.music.innertube.models.*
 import com.vibevault.app.domain.model.Track
+import com.vibevault.app.ui.components.SongMenuButton
 import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.viewmodel.OnlineSearchViewModel
 import com.vibevault.app.ui.components.songListSkeleton
@@ -146,7 +147,7 @@ fun OnlineSearchScreen(
                                 )
                             }
                             items(summary.items) { item ->
-                                ytItemContent(item, onTrackClick, onPlaylistClick, onArtistClick, onSwipeToQueue)
+                                ytItemContent(item, onTrackClick, onPlaylistClick, onArtistClick, onSwipeToQueue, viewModel::rememberOpened)
                             }
                         }
                     }
@@ -163,7 +164,7 @@ fun OnlineSearchScreen(
                         contentPadding = PaddingValues(bottom = LocalBottomBarPadding.current + 16.dp, top = 8.dp)
                     ) {
                         items(items) { item ->
-                            ytItemContent(item, onTrackClick, onPlaylistClick, onArtistClick, onSwipeToQueue)
+                            ytItemContent(item, onTrackClick, onPlaylistClick, onArtistClick, onSwipeToQueue, viewModel::rememberOpened)
                         }
 
                         if (currentPage?.continuation != null) {
@@ -194,7 +195,8 @@ fun ytItemContent(
     onTrackClick: (String, List<Track>) -> Unit,
     onPlaylistClick: (String) -> Unit,
     onArtistClick: (String) -> Unit,
-    onSwipeToQueue: ((Track) -> Unit)? = null
+    onSwipeToQueue: ((Track) -> Unit)? = null,
+    onOpen: (YTItem) -> Unit = {}
 ) {
     when (item) {
         is SongItem -> {
@@ -206,8 +208,8 @@ fun ytItemContent(
                     title = item.title,
                     subtitle = "Song • ${item.artists.joinToString(", ") { it.name }}",
                     imageUrl = item.thumbnail,
-                    onClick = { onTrackClick(track.id, listOf(track)) },
-                    onActionClick = null
+                    onClick = { onOpen(item); onTrackClick(track.id, listOf(track)) },
+                    menu = { SongMenuButton(track, onSwipeToQueue) }
                 )
             }
         }
@@ -216,7 +218,7 @@ fun ytItemContent(
                 title = item.title,
                 subtitle = "Album • ${item.artists?.joinToString(", ") { it.name } ?: "Unknown"}",
                 imageUrl = item.thumbnail,
-                onClick = { onPlaylistClick("album:${item.id}") },
+                onClick = { onOpen(item); onPlaylistClick("album:${item.id}") },
                 onActionClick = null
             )
         }
@@ -226,7 +228,7 @@ fun ytItemContent(
                 subtitle = "Artist",
                 imageUrl = item.thumbnail,
                 isCircular = true,
-                onClick = { onArtistClick(item.title) },
+                onClick = { onOpen(item); onArtistClick(item.title) },
                 onActionClick = null
             )
         }
@@ -235,7 +237,7 @@ fun ytItemContent(
                 title = item.title,
                 subtitle = "Playlist • ${item.author?.name ?: "Unknown"}",
                 imageUrl = item.thumbnail,
-                onClick = { onPlaylistClick("playlist:${item.id}") },
+                onClick = { onOpen(item); onPlaylistClick("playlist:${item.id}") },
                 onActionClick = null
             )
         }

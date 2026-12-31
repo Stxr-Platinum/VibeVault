@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -45,12 +46,17 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ColorMatrix
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathMeasure
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.painter.Painter
@@ -68,17 +74,20 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.palette.graphics.Palette
-import coil.compose.AsyncImage
 import coil.imageLoader
 import coil.request.ImageRequest
 import com.vibevault.app.R
 import com.vibevault.app.constants.MiniPlayerBackgroundStyleKey
 import com.vibevault.app.constants.PlayerBackgroundStyle
 import com.vibevault.app.constants.SwipeSensitivityKey
+import com.vibevault.app.constants.TrackTransitionStyle
+import com.vibevault.app.constants.TrackTransitionStyleKey
 import com.vibevault.app.data.listentogether.RoomRole
 import com.vibevault.app.ui.immersive.Immersive
 import com.vibevault.app.ui.immersive.shell.immersiveGlassSurface
+import com.vibevault.app.ui.screens.player.TransitioningArtwork
 import com.vibevault.app.ui.screens.player.rememberArtworkBlurBitmap
+import com.vibevault.app.ui.screens.player.trackChangeDirection
 import com.vibevault.app.ui.theme.LocalSolidColorScheme
 import com.vibevault.app.ui.theme.rememberReduceMotion
 import com.vibevault.app.ui.viewmodel.PlayerViewModel
@@ -96,6 +105,11 @@ import kotlin.math.sin
 /** Height of the mini player and of the folded navigation pill beside it. */
 val MINI_PLAYER_HEIGHT = 56.dp
 
+private val ART_SIZE = 38.dp
+private val ART_CORNER = 8.dp
+private val RING_GAP = 2.dp
+private val RING_STROKE = 2.dp
+
 private val PillShape = RoundedCornerShape(MINI_PLAYER_HEIGHT / 2)
 private val SnapBack = spring<Float>(dampingRatio = Spring.DampingRatioNoBouncy, stiffness = Spring.StiffnessLow)
 
@@ -112,6 +126,7 @@ fun MiniPlayer(
     val currentTrack by playerViewModel.currentTrack.collectAsStateWithLifecycle()
     val track = currentTrack ?: return
     val isPlaying by playerViewModel.isPlaying.collectAsStateWithLifecycle()
+    val isStarting by playerViewModel.isStarting.collectAsStateWithLifecycle()
     // Position and duration are read only while drawing, so the ticks never recompose the capsule.
     val position = playerViewModel.currentPosition.collectAsStateWithLifecycle()
     val duration = playerViewModel.duration.collectAsStateWithLifecycle()
@@ -119,6 +134,7 @@ fun MiniPlayer(
     val isListenTogetherGuest = listenTogetherRole == RoomRole.GUEST
     val isMuted by playerViewModel.isMuted.collectAsStateWithLifecycle()
     val (swipeSensitivity) = rememberPreference(SwipeSensitivityKey, 0.73f)
+    val (transitionStyle) = rememberEnumPreference(TrackTransitionStyleKey, TrackTransitionStyle.SKETCH)
     val (backgroundStyle) = rememberEnumPreference(
         MiniPlayerBackgroundStyleKey,
         defaultValue = PlayerBackgroundStyle.GLOW_ANIMATED
@@ -196,19 +212,35 @@ fun MiniPlayer(
             Row(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(start = 12.dp, end = 8.dp),
+                    .padding(start = 9.dp, end = 8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                AsyncImage(
-                    model = track.albumImageUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
+                Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(Color.Black.copy(alpha = 0.18f))
-                )
-                Spacer(Modifier.width(10.dp))
+                        .size(ART_SIZE + (RING_GAP + RING_STROKE) * 2)
+                        .progressRing(MaterialTheme.colorScheme.primary) {
+                            val total = duration.value
+                            if (total > 0L) (position.value.toFloat() / total).coerceIn(0f, 1f) else 0f
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    TransitioningArtwork(
+                        track = track,
+                        style = transitionStyle,
+                        reduceMotion = rememberReduceMotion(),
+                        directionFrom = { previousId ->
+                            trackChangeDirection(
+                                playerViewModel.queue.value.map { it.id },
+                                previousId,
+                                playerViewModel.currentIndex.value
+                            )
+                        },
+                        cornerRadius = { density -> ART_CORNER.value * density },
+                        artworkPx = 160,
+                        modifier = Modifier.size(ART_SIZE)
+                    )
+                }
+                Spacer(Modifier.width(8.dp))
                 Column(Modifier.weight(1f)) {
                     Text(
                         text = track.title,
@@ -238,6 +270,7 @@ fun MiniPlayer(
                     MiniPlayerButton(
                         painter = rememberVectorPainter(if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow),
                         contentDescription = if (isPlaying) "Pause" else "Play",
+                        loading = isStarting,
                         onClick = playerViewModel::togglePlayPause
                     )
                     MiniPlayerButton(
@@ -247,28 +280,41 @@ fun MiniPlayer(
                     )
                 }
             }
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .drawBehind {
-                        val total = duration.value
-                        if (total <= 0L) return@drawBehind
-                        val stroke = 2.dp.toPx()
-                        // Inset by the corner radius: the capsule's straight bottom edge.
-                        val inset = size.height / 2
-                        val rail = Size(size.width - inset * 2, stroke)
-                        val topLeft = Offset(inset, size.height - stroke)
-                        val fraction = (position.value.toFloat() / total).coerceIn(0f, 1f)
-                        drawRect(Color.White.copy(alpha = 0.16f), topLeft, rail)
-                        drawRect(Color.White.copy(alpha = 0.9f), topLeft, rail.copy(width = rail.width * fraction))
-                    }
-            )
+        }
+    }
+}
+
+/** The song's progress along the cover's outline, clockwise from the top. Drawn last, so no track transition covers it. */
+private fun Modifier.progressRing(color: Color, progress: () -> Float): Modifier = drawWithCache {
+    val stroke = RING_STROKE.toPx()
+    val inset = stroke / 2
+    val diameter = (ART_CORNER + RING_GAP + RING_STROKE / 2).toPx() * 2
+    val (left, top, right, bottom) = Rect(inset, inset, size.width - inset, size.height - inset)
+    val outline = Path().apply {
+        moveTo(size.width / 2, top)
+        arcTo(Rect(right - diameter, top, right, top + diameter), -90f, 90f, false)
+        arcTo(Rect(right - diameter, bottom - diameter, right, bottom), 0f, 90f, false)
+        arcTo(Rect(left, bottom - diameter, left + diameter, bottom), 90f, 90f, false)
+        arcTo(Rect(left, top, left + diameter, top + diameter), 180f, 90f, false)
+        close()
+    }
+    val measure = PathMeasure().apply { setPath(outline, false) }
+    val played = Path()
+    val style = Stroke(stroke, cap = StrokeCap.Round)
+    onDrawWithContent {
+        drawContent()
+        drawPath(outline, Color.White.copy(alpha = 0.2f), style = style)
+        val fraction = progress()
+        if (fraction > 0f) {
+            played.reset()
+            measure.getSegment(0f, measure.length * fraction, played)
+            drawPath(played, color, style = style)
         }
     }
 }
 
 @Composable
-private fun MiniPlayerButton(painter: Painter, contentDescription: String, onClick: () -> Unit) {
+private fun MiniPlayerButton(painter: Painter, contentDescription: String, loading: Boolean = false, onClick: () -> Unit) {
     Box(
         contentAlignment = Alignment.Center,
         modifier = Modifier
@@ -276,7 +322,8 @@ private fun MiniPlayerButton(painter: Painter, contentDescription: String, onCli
             .clip(CircleShape)
             .clickable(role = Role.Button, onClick = onClick)
     ) {
-        Icon(painter, contentDescription, tint = Immersive.Text, modifier = Modifier.size(32.dp))
+        if (loading) StartingSpinner(24.dp, Immersive.Text)
+        else Icon(painter, contentDescription, tint = Immersive.Text, modifier = Modifier.size(32.dp))
     }
 }
 

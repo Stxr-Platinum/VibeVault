@@ -8,6 +8,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.ui.draw.blur
 import androidx.compose.foundation.layout.*
@@ -28,11 +29,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.rotate
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -41,6 +46,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.vibevault.app.domain.model.Track
+import com.vibevault.app.ui.components.SongMenuButton
 import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.haptics.Haptic
 import com.vibevault.app.ui.haptics.rememberHaptics
@@ -50,9 +56,13 @@ import com.vibevault.app.ui.screens.search.suggestions.SuggestionsViewModel
 import com.vibevault.app.ui.components.listItemShape
 import kotlin.math.abs
 
+/** What a tap on the Search tab asks of the screen; the screen takes it back once done. */
+enum class SearchRequest { SHOW_ROOT, TYPE }
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SearchScreen(
+    request: MutableState<SearchRequest?>,
     onTrackClick: (String, List<Track>) -> Unit,
     onNavigateToOnlineSearch: (String) -> Unit,
     onPlaylistClick: (String) -> Unit = {},
@@ -62,8 +72,7 @@ fun SearchScreen(
     suggestionViewModel: OnlineSearchSuggestionViewModel = hiltViewModel(),
     suggestionsViewModel: SuggestionsViewModel = hiltViewModel()
 ) {
-    val context = LocalContext.current
-    val searchHistoryManager = remember { SearchHistoryManager(context) }
+    val searchHistoryManager = viewModel.searchHistory
     var query by rememberSaveable { mutableStateOf("") }
     var searchActive by rememberSaveable { mutableStateOf(false) }
 
@@ -73,6 +82,22 @@ fun SearchScreen(
 
     LaunchedEffect(Unit) {
         suggestionsViewModel.onScreenOpened()
+    }
+
+    val inputFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val startTyping = {
+        searchActive = true
+        inputFocus.requestFocus()
+        keyboard?.show()
+    }
+    LaunchedEffect(request.value) {
+        when (request.value) {
+            SearchRequest.SHOW_ROOT -> searchActive = false
+            SearchRequest.TYPE -> startTyping()
+            null -> return@LaunchedEffect
+        }
+        request.value = null
     }
 
     val searchBarHorizontalPadding by animateDpAsState(
@@ -95,59 +120,78 @@ fun SearchScreen(
         }
     }
 
+    fun openRecent(item: SearchHistoryItem) {
+        if (item.type == SearchHistoryType.QUERY) return performSearch(item.title)
+        searchHistoryManager.add(item)
+        searchActive = false
+        when (item.type) {
+            SearchHistoryType.ALBUM -> onPlaylistClick("album:${item.id}")
+            SearchHistoryType.PLAYLIST -> onPlaylistClick("playlist:${item.id}")
+            SearchHistoryType.ARTIST -> onArtistClick(item.title)
+            else -> onTrackClick(item.id, listOf(item.toTrack()))
+        }
+    }
+
     Scaffold(
         topBar = {
             SearchBar(
-                query = query,
-                onQueryChange = {
-                    query = it
-                    viewModel.onQueryChange(it)
-                    suggestionViewModel.query.value = it
-                },
-                onSearch = {
-                    performSearch(query)
-                },
-                active = searchActive,
-                onActiveChange = { searchActive = it },
-                placeholder = {
-                    DynamicSearchPlaceholder(
-                        style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                inputField = {
+                    SearchBarDefaults.InputField(
+                        query = query,
+                        onQueryChange = {
+                            query = it
+                            viewModel.onQueryChange(it)
+                            suggestionViewModel.query.value = it
+                        },
+                        onSearch = {
+                            performSearch(query)
+                        },
+                        expanded = searchActive,
+                        onExpandedChange = { searchActive = it },
+                        modifier = Modifier.focusRequester(inputFocus),
+                        placeholder = {
+                            DynamicSearchPlaceholder(
+                                style = MaterialTheme.typography.bodyLarge.copy(fontSize = 16.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f)
+                            )
+                        },
+                        leadingIcon = {
+                            IconButton(onClick = {
+                                if (searchActive) {
+                                    searchActive = false
+                                    query = ""
+                                    viewModel.onQueryChange("")
+                                    suggestionViewModel.query.value = ""
+                                } else {
+                                    startTyping()
+                                }
+                            }) {
+                                Icon(
+                                    imageVector = if (searchActive) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.Search,
+                                    contentDescription = if (searchActive) "Back" else "Search",
+                                    tint = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) {
+                                IconButton(onClick = {
+                                    query = ""
+                                    viewModel.onQueryChange("")
+                                    suggestionViewModel.query.value = ""
+                                }) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Clear",
+                                        tint = MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
+                            }
+                        }
                     )
                 },
-                leadingIcon = {
-                    IconButton(onClick = {
-                        if (searchActive) {
-                            searchActive = false
-                            query = ""
-                            viewModel.onQueryChange("")
-                            suggestionViewModel.query.value = ""
-                        } else {
-                            searchActive = true
-                        }
-                    }) {
-                        Icon(
-                            imageVector = if (searchActive) Icons.AutoMirrored.Filled.ArrowBack else Icons.Default.Search,
-                            contentDescription = if (searchActive) "Back" else "Search",
-                            tint = MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                },
-                trailingIcon = {
-                    if (query.isNotEmpty()) {
-                        IconButton(onClick = {
-                            query = ""
-                            viewModel.onQueryChange("")
-                            suggestionViewModel.query.value = ""
-                        }) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Clear",
-                                tint = MaterialTheme.colorScheme.onSurface
-                            )
-                        }
-                    }
-                },
+                expanded = searchActive,
+                onExpandedChange = { searchActive = it },
                 colors = SearchBarDefaults.colors(
                     containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
                 ),
@@ -236,21 +280,21 @@ fun SearchScreen(
                         }
                     }
 
-                    // 2. "Search History" Dropdown
+                    // 2. Recents
                     if (query.isEmpty() && searchHistory.isNotEmpty()) {
-                        item(key = "search_history_header") {
+                        item(key = "recents_header") {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .padding(start = 16.dp, end = 16.dp, top = 20.dp, bottom = 4.dp),
+                                    .padding(start = 20.dp, end = 12.dp, top = 12.dp),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = "Search History",
-                                    style = MaterialTheme.typography.titleMedium,
+                                    text = "Recents",
+                                    fontSize = 20.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
+                                    color = MaterialTheme.colorScheme.onSurface
                                 )
                                 TextButton(onClick = { searchHistoryManager.clearHistory() }) {
                                     Text("Clear", color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -258,50 +302,19 @@ fun SearchScreen(
                             }
                         }
 
-                        itemsIndexed(searchHistory, key = { _, h -> "sh_$h" }) { _, historyItem ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { performSearch(historyItem) }
-                                    .padding(horizontal = 16.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.History,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.size(20.dp)
-                                )
-                                Spacer(Modifier.width(16.dp))
-                                Text(
-                                    text = historyItem,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                IconButton(onClick = {
-                                    query = historyItem
-                                    viewModel.onQueryChange(historyItem)
-                                    suggestionViewModel.query.value = historyItem
-                                }) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "Fill query",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.rotate(45f).size(18.dp)
-                                    )
-                                }
-                                IconButton(onClick = {
-                                    searchHistoryManager.removeQuery(historyItem)
-                                }) {
-                                    Icon(
-                                        imageVector = Icons.Default.Close,
-                                        contentDescription = "Delete",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp)
-                                    )
-                                }
-                            }
+                        items(searchHistory, key = { it.key }) { recent ->
+                            RecentRow(
+                                item = recent,
+                                onClick = { openRecent(recent) },
+                                onRemove = { searchHistoryManager.remove(recent) },
+                                onFillQuery = if (recent.type == SearchHistoryType.QUERY) {
+                                    {
+                                        query = recent.title
+                                        viewModel.onQueryChange(recent.title)
+                                        suggestionViewModel.query.value = recent.title
+                                    }
+                                } else null
+                            )
                         }
                     }
 
@@ -380,10 +393,11 @@ fun SearchScreen(
                                             imageUrl = item.thumbnail,
                                             shape = shape,
                                             onClick = {
-                                                searchHistoryManager.addQuery(query)
+                                                searchHistoryManager.add(item.toHistoryItem())
                                                 searchActive = false
                                                 onTrackClick(track.id, listOf(track))
-                                            }
+                                            },
+                                            menu = { SongMenuButton(track, onSwipeToQueue) }
                                         )
                                     }
                                 }
@@ -394,7 +408,7 @@ fun SearchScreen(
                                         imageUrl = item.thumbnail,
                                         shape = shape,
                                         onClick = {
-                                            searchHistoryManager.addQuery(query)
+                                            searchHistoryManager.add(item.toHistoryItem())
                                             searchActive = false
                                             onPlaylistClick("album:${item.id}")
                                         }
@@ -408,7 +422,7 @@ fun SearchScreen(
                                         isCircular = true,
                                         shape = shape,
                                         onClick = {
-                                            searchHistoryManager.addQuery(query)
+                                            searchHistoryManager.add(item.toHistoryItem())
                                             searchActive = false
                                             onArtistClick(item.title)
                                         }
@@ -421,7 +435,7 @@ fun SearchScreen(
                                         imageUrl = item.thumbnail,
                                         shape = shape,
                                         onClick = {
-                                            searchHistoryManager.addQuery(query)
+                                            searchHistoryManager.add(item.toHistoryItem())
                                             searchActive = false
                                             onPlaylistClick("playlist:${item.id}")
                                         }
@@ -433,7 +447,10 @@ fun SearchScreen(
                 }
             }
         },
-        modifier = Modifier.fillMaxSize()
+        // Only sees taps no row or button has taken.
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) { detectTapGestures(onDoubleTap = { startTyping() }) }
     ) { innerPadding ->
         // ── Main Inactive Content: Replicated Vivi-Music Suggestions Tab ──────
         Box(
@@ -459,6 +476,85 @@ fun SearchScreen(
     }
 }
 
+/** Layout from Obsidian Music (https://github.com/Varun7009/Obsidian-Music), GPL-3.0. */
+@Composable
+private fun RecentRow(
+    item: SearchHistoryItem,
+    onClick: () -> Unit,
+    onRemove: () -> Unit,
+    onFillQuery: (() -> Unit)?
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(start = 20.dp, end = 8.dp, top = 6.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        // The icon stays visible for as long as there is no picture over it.
+        Box(
+            modifier = Modifier
+                .size(56.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .background(MaterialTheme.colorScheme.surfaceVariant),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = when (item.type) {
+                    SearchHistoryType.QUERY -> Icons.Default.Search
+                    SearchHistoryType.ARTIST -> Icons.Default.Person
+                    else -> Icons.Default.MusicNote
+                },
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                modifier = Modifier.size(24.dp)
+            )
+            AsyncImage(
+                model = item.artworkUrl.ifEmpty { null },
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+        }
+        Spacer(Modifier.width(16.dp))
+        Column(Modifier.weight(1f)) {
+            Text(
+                text = item.title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(4.dp))
+            Text(
+                text = item.subtitle,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        if (onFillQuery != null) {
+            IconButton(onClick = onFillQuery) {
+                Icon(
+                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                    contentDescription = "Fill query",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.rotate(45f).size(18.dp)
+                )
+            }
+        }
+        IconButton(onClick = onRemove) {
+            Icon(
+                imageVector = Icons.Default.Close,
+                contentDescription = "Remove",
+                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+}
+
 @Composable
 fun SearchResultRow(
     title: String,
@@ -467,7 +563,8 @@ fun SearchResultRow(
     isCircular: Boolean = false,
     shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(16.dp),
     onClick: () -> Unit,
-    onActionClick: (() -> Unit)? = null
+    onActionClick: (() -> Unit)? = null,
+    menu: @Composable () -> Unit = {}
 ) {
     val isDark = isSystemInDarkTheme()
     val cardFill = if (isDark) Color.Black.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.10f)
@@ -527,6 +624,7 @@ fun SearchResultRow(
                     )
                 }
             }
+            menu()
         }
     }
 }

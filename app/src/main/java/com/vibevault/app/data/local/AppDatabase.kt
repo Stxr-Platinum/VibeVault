@@ -10,6 +10,7 @@ import com.vibevault.app.data.local.entity.*
 /**
  * AppDatabase — Room database definition.
  * Version 11: Added cached_playlists, cached_playlist_tracks, and search_cache tables via explicit MIGRATION_10_11.
+ * Version 12: cached_playlists also holds the Spotify library (owner, description, order).
  */
 @Database(
     entities = [
@@ -25,7 +26,7 @@ import com.vibevault.app.data.local.entity.*
         CachedPlaylistTrackEntity::class,
         SearchCacheEntity::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -40,6 +41,14 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun searchCacheDao(): SearchCacheDao
 
     companion object {
+        val MIGRATION_11_12 = object : Migration(11, 12) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `cached_playlists` ADD COLUMN `description` TEXT")
+                db.execSQL("ALTER TABLE `cached_playlists` ADD COLUMN `ownerId` TEXT")
+                db.execSQL("ALTER TABLE `cached_playlists` ADD COLUMN `libraryOrder` INTEGER")
+            }
+        }
+
         val MIGRATION_10_11 = object : Migration(10, 11) {
             override fun migrate(db: SupportSQLiteDatabase) {
                 db.execSQL(

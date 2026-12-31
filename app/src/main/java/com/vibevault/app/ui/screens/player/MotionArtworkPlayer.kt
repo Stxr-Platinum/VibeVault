@@ -13,6 +13,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
@@ -31,7 +32,7 @@ import androidx.media3.datasource.cache.Cache
 import androidx.media3.datasource.cache.CacheDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.network.StreamNetwork
 import dagger.hilt.EntryPoint
@@ -63,15 +64,21 @@ interface MotionArtworkEntryPoint {
 }
 
 /**
- * Silent, endlessly looping cover video. Stays transparent until its first frame, and turns
+ * Silent, endlessly looping cover video or Canvas. Stays transparent until its first frame, and turns
  * transparent again on any error, so the still cover underneath is always the fallback.
  */
 @OptIn(UnstableApi::class)
 @Composable
-internal fun MotionArtworkPlayer(url: String, playing: Boolean, modifier: Modifier = Modifier) {
+internal fun MotionArtworkPlayer(
+    url: String,
+    playing: Boolean,
+    modifier: Modifier = Modifier,
+    onVisibleChange: (Boolean) -> Unit = {},
+) {
     val context = LocalContext.current
     var visible by remember(url) { mutableStateOf(false) }
     var aspectRatio by remember(url) { mutableFloatStateOf(1f) }
+    val latestOnVisibleChange by rememberUpdatedState(onVisibleChange)
     val fadeIn by animateFloatAsState(if (visible) 1f else 0f, tween(350), label = "motionArtworkAlpha")
 
     val player = remember(url) {
@@ -86,7 +93,7 @@ internal fun MotionArtworkPlayer(url: String, playing: Boolean, modifier: Modifi
             .setUpstreamDataSourceFactory(OkHttpDataSource.Factory(StreamNetwork.sharedClient))
             .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
         ExoPlayer.Builder(context)
-            .setMediaSourceFactory(HlsMediaSource.Factory(dataSource))
+            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSource))
             .build()
             .apply {
                 volume = 0f
@@ -98,6 +105,7 @@ internal fun MotionArtworkPlayer(url: String, playing: Boolean, modifier: Modifi
                 addListener(object : Player.Listener {
                     override fun onRenderedFirstFrame() {
                         visible = true
+                        latestOnVisibleChange(true)
                     }
 
                     override fun onVideoSizeChanged(videoSize: VideoSize) {
@@ -108,6 +116,7 @@ internal fun MotionArtworkPlayer(url: String, playing: Boolean, modifier: Modifi
 
                     override fun onPlayerError(error: PlaybackException) {
                         visible = false
+                        latestOnVisibleChange(false)
                     }
                 })
                 try {

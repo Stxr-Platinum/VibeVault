@@ -13,6 +13,9 @@ class TrackDownloaderTest {
     fun `extension follows the stream bytes`() {
         assertEquals("Artist - Song.webm", downloadFileName("Artist", "Song", webm))
         assertEquals("Artist - Song.m4a", downloadFileName("Artist", "Song", mp4))
+        assertEquals("Artist - Song.flac", downloadFileName("Artist", "Song", "fLaC".toByteArray()))
+        assertEquals("Artist - Song.mp3", downloadFileName("Artist", "Song", "ID3 ".toByteArray()))
+        assertEquals("Artist - Song.mp3", downloadFileName("Artist", "Song", byteArrayOf(-1, 0xFB.toByte(), 0, 0)))
     }
 
     @Test

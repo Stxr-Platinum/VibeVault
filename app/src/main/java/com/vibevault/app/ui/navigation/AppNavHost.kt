@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.MutableState
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.navigation.NavHostController
@@ -32,6 +33,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.vibevault.app.constants.HomeLayoutMode
 import com.vibevault.app.constants.HomeLayoutModeKey
+import com.vibevault.app.ui.components.AddToSpotifyHost
 import com.vibevault.app.ui.components.FloatingFrostedBottomSheet
 import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.immersive.motion.ImmersiveMotion
@@ -49,6 +51,7 @@ import com.vibevault.app.ui.screens.library.LibraryScreen
 import com.vibevault.app.ui.screens.liked.LikedSongsScreen
 import com.vibevault.app.ui.screens.login.LoginScreen
 import com.vibevault.app.ui.screens.player.PlayerScreen
+import com.vibevault.app.ui.screens.search.SearchRequest
 import com.vibevault.app.ui.screens.search.SearchScreen
 import com.vibevault.app.ui.viewmodel.PlayerViewModel
 import com.vibevault.app.utils.rememberPreference
@@ -59,10 +62,11 @@ fun AppNavHost(
     navController: NavHostController,
     playerViewModel: PlayerViewModel,
     startDestination: String,
+    searchRequest: MutableState<SearchRequest?>,
     onReplayStoryOpenChange: (Boolean) -> Unit = {}
 ) {
     val reduceState = rememberUpdatedState(rememberReduceMotion())
-    NavHost(
+    AddToSpotifyHost { NavHost(
         navController = navController,
         startDestination = startDestination,
         modifier = Modifier.fillMaxSize(),
@@ -186,6 +190,7 @@ fun AppNavHost(
         }
         composable(Screen.Search.route) {
             SearchScreen(
+                request = searchRequest,
                 onTrackClick = { trackId, context ->
                     playerViewModel.playTrack(trackId, context)
                     navController.navigate(Screen.Player.createRoute(trackId))
@@ -260,7 +265,7 @@ fun AppNavHost(
                     navController.navigate(Screen.Settings.route)
                 },
                 onDownloadsClick = {
-                    navController.navigate(Screen.Library.route)
+                    navController.openTab(Screen.Library.route)
                 }
             )
         }
@@ -523,8 +528,7 @@ fun AppNavHost(
         }
         composable(Screen.ContentSettings.route) {
             com.vibevault.app.ui.screens.settings.ContentSettings(
-                navController = navController,
-                scrollBehavior = androidx.compose.material3.TopAppBarDefaults.pinnedScrollBehavior()
+                navController = navController
             )
         }
         composable(Screen.AppearanceSettings.route) {
@@ -534,7 +538,6 @@ fun AppNavHost(
             if (activity != null) {
                 com.vibevault.app.ui.screens.settings.AppearanceSettings(
                     navController = navController,
-                    scrollBehavior = androidx.compose.material3.TopAppBarDefaults.pinnedScrollBehavior(),
                     activity = activity,
                     snackbarHostState = snackbarHostState
                 )
@@ -542,18 +545,21 @@ fun AppNavHost(
         }
         composable(Screen.PlayerSettings.route) {
             com.vibevault.app.ui.screens.settings.PlayerSettings(
-                navController = navController,
-                scrollBehavior = androidx.compose.material3.TopAppBarDefaults.pinnedScrollBehavior()
+                navController = navController
             )
         }
         composable(Screen.SponsorBlockSettings.route) {
             com.vibevault.app.ui.screens.settings.SponsorBlockSettings(
-                navController = navController,
-                scrollBehavior = androidx.compose.material3.TopAppBarDefaults.pinnedScrollBehavior()
+                navController = navController
             )
         }
-        composable("settings/player/jio") {
-            com.vibevault.app.ui.screens.settings.JioSettings(
+        composable(Screen.CheckUpdate.route) {
+            com.vibevault.app.ui.screens.settings.CheckUpdateScreen(
+                navController = navController
+            )
+        }
+        composable(Screen.Sources.route) {
+            com.vibevault.app.ui.screens.settings.SourcesScreen(
                 navController = navController
             )
         }
@@ -564,10 +570,18 @@ fun AppNavHost(
         }
         composable(Screen.ListenTogetherSettings.route) {
             com.vibevault.app.ui.screens.settings.ListenTogetherSettings(
-                navController = navController,
-                scrollBehavior = androidx.compose.material3.TopAppBarDefaults.pinnedScrollBehavior()
+                navController = navController
             )
         }
+    } }
+}
+
+/** Shows a tab's own page: whatever is open above it, or in another tab, is closed rather than kept for later. */
+fun NavHostController.openTab(route: String) {
+    if (currentDestination?.route == route || popBackStack(route, inclusive = false)) return
+    navigate(route) {
+        popUpTo(Screen.Home.route)
+        launchSingleTop = true
     }
 }
 

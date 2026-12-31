@@ -79,10 +79,21 @@ interface MusicRepository {
     suspend fun updatePlaylistCover(playlistId: String, coverUrl: String)
     suspend fun deletePlaylist(playlistId: String)
     suspend fun addTrackToPlaylist(playlistId: String, trackId: String)
+    /** Many songs at once; their data comes along, so nothing has to be looked up. */
+    suspend fun addTracksToPlaylist(playlistId: String, tracks: List<Track>) {}
     suspend fun isTrackInPlaylist(playlistId: String, trackId: String): Boolean
     suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String)
 
-    fun clearSpotifyCache()
+    /** Puts [track] into a Spotify playlist at once here, and then in Spotify and Supabase; other platforms' songs as Spotify's own version where there is one. */
+    suspend fun addToSpotifyPlaylist(playlistId: String, track: Track): com.vibevault.app.domain.model.PlaylistAddResult =
+        com.vibevault.app.domain.model.PlaylistAddResult.FAILED
+
+    /** Spotify's looping video for [track]; null without one, on any failure and while Spotify is not connected. */
+    suspend fun getCanvasUrl(track: Track): String? = null
+
+    /** Sends playlist changes an earlier attempt could not; false when some are left. */
+    suspend fun flushPlaylistChanges(): Boolean = true
+
     fun getSpotifyRecentlyPlayed(): Flow<List<Track>>
     fun getFeaturedPlaylists(): Flow<List<com.vibevault.app.domain.model.Playlist>>
     fun getNewReleases(): Flow<List<Track>>
@@ -93,11 +104,8 @@ interface MusicRepository {
     /** Sync Spotify playlists from Spotify API to Supabase. */
     suspend fun backgroundSyncSpotifyPlaylists()
     
-    /** Sync tracks of a specific Spotify playlist from Spotify API to Supabase. */
-    suspend fun backgroundSyncSpotifyPlaylistTracks(playlistId: String): Result<Unit>
-    
-    /** Force refresh and sync a single Spotify playlist's metadata and tracks from Supabase + Spotify API. */
-    suspend fun forceRefreshSpotifyPlaylist(playlistId: String): Result<Pair<com.vibevault.app.domain.model.Playlist?, List<Track>>>
+    /** Force refresh and sync a single Spotify playlist's metadata and tracks from Supabase + Spotify API; false when neither answered. */
+    suspend fun forceRefreshSpotifyPlaylist(playlistId: String): Boolean
     
     fun getBrowseCategories(): Flow<List<com.vibevault.app.domain.model.Category>>
     suspend fun searchSpotifyAll(query: String): Result<com.vibevault.app.domain.model.SpotifySearchResult>
@@ -105,9 +113,6 @@ interface MusicRepository {
 
     /** Fetch full album details via YouTube.album and cache offline. */
     suspend fun getAlbumDetails(albumId: String): Result<com.vibevault.app.domain.model.AlbumDetails>
-
-    /** Cache Spotify playlist metadata and tracks into local Room DB for offline/DHU resilience. */
-    suspend fun cacheSpotifyPlaylist(playlistId: String, title: String, coverUrl: String?, tracks: List<Track>)
 
     /** Resolve exact track links (albumId, albumName, artistId, isVideo) from YouTube watch queue. */
     suspend fun resolveTrackLinks(trackId: String): Result<Track>
@@ -118,8 +123,8 @@ interface MusicRepository {
     /** Observe Room-cached metadata for a non-local playlist or album. */
     fun observeCachedPlaylistMeta(playlistId: String): Flow<com.vibevault.app.data.local.entity.PlaylistEntity?> = kotlinx.coroutines.flow.flowOf(null)
 
-    /** Asynchronously sync playlist or album tracks from remote sources into Room without flickering. */
-    suspend fun syncRemotePlaylistInBackground(playlistId: String) {}
+    /** Asynchronously sync playlist or album tracks from remote sources into Room without flickering; false when nothing answered. */
+    suspend fun syncRemotePlaylistInBackground(playlistId: String): Boolean = true
 
     /** Sync Replay listening stats with Supabase (`user_replay_stats`). */
     suspend fun syncReplayStats() {}
@@ -127,9 +132,4 @@ interface MusicRepository {
     /** Single-flight cold-boot stale-while-revalidate synchronization across app data. */
     suspend fun performColdBootSync(force: Boolean = false) {}
 
-    /** Keep most recently linked Spotify account's playlists stored & visible after disconnect. */
-    suspend fun onSpotifyDisconnected() {}
-
-    /** Overwrite stale Spotify cache when linking a new Spotify account and sync its playlists. */
-    suspend fun onSpotifyAccountLinked(accountId: String?) {}
 }

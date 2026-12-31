@@ -140,6 +140,9 @@ class MyspotiRuntime @Inject constructor(
     /** Songs whose like or unlike Spotify has not heard of yet. */
     fun pendingLikeChanges(): Set<String> = writes.pending().filter { it.playlistId == null }.map { it.trackId }.toSet()
 
+    /** Playlist changes Spotify has not heard of yet. */
+    internal fun pendingPlaylistChanges(): List<SpotifyWrite> = writes.pending().filter { it.playlistId != null }
+
     private suspend fun send(write: SpotifyWrite) {
         val account = sessionManager.activeSpotifyAccountId
         if (write.accountId != null && account != null && write.accountId != account) return
@@ -153,12 +156,6 @@ class MyspotiRuntime @Inject constructor(
                 else api.addToPlaylist(playlist, write.trackId)
             SpotifyWrite.Kind.REMOVE -> api.removeFromPlaylist(playlist, write.trackId)
         }.getOrThrow()
-    }
-
-    /** Song, artist and search data, and the player page's own cache. Sign-ins and waiting changes stay. */
-    suspend fun clearAllCaches() {
-        metadata.clear()
-        if (hostHolder.isInitialized()) withContext(Dispatchers.Main) { host.clearCache() }
     }
 
     private companion object {

@@ -9,13 +9,19 @@ import com.music.innertube.YouTube
 import com.music.innertube.models.AlbumItem
 import com.music.innertube.models.ArtistItem
 import com.music.innertube.models.SongItem
+import com.vibevault.app.core.session.SessionManager
+import com.vibevault.app.data.spotify.isSpotifyId
+import com.vibevault.app.data.stats.ListeningStats
+import com.vibevault.app.data.stats.ReplayPeriod
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.domain.repository.MusicRepository
 import com.vibevault.app.ui.screens.search.SearchCache
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -24,13 +30,15 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import javax.inject.Inject
 
 @HiltViewModel
 class SuggestionsViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
-    private val musicRepository: MusicRepository
+    private val musicRepository: MusicRepository,
+    private val sessionManager: SessionManager
 ) : ViewModel() {
 
     private val TAG = "SuggestionsViewModel"
@@ -78,10 +86,12 @@ class SuggestionsViewModel @Inject constructor(
     }
 
     private fun applyCachedPayload(cached: com.vibevault.app.ui.screens.search.CachedSuggestionsPayload) {
+        // The charts are only for somebody without a listening history.
+        val tracks = cached.personalizedTracks.ifEmpty { cached.tracks }
+        if (tracks.isNotEmpty() && _suggestionTracks.value != tracks) {
+            _suggestionTracks.value = tracks
+        }
         if (cached.tracks.isNotEmpty()) {
-            if (_suggestionTracks.value != cached.tracks) {
-                _suggestionTracks.value = cached.tracks
-            }
             val artists = cached.artists.ifEmpty { AppleMusicScraper.getTrendingArtists(cached.tracks) }
             if (_suggestionArtists.value != artists) {
                 _suggestionArtists.value = artists
@@ -126,58 +136,31 @@ class SuggestionsViewModel @Inject constructor(
             countryCode.lowercase()
         }
 
-        if (!force && currentLoadedRegion == resolvedCode && _suggestionTracks.value != null && !isManual) return
+        if (!force && currentLoadedRegion == resolvedCode && _suggestionTracks.value != null && !isManual) {
+            viewModelScope.launch(Dispatchers.IO) { refreshPersonal(force = false) }
+            return
+        }
         if (!_isLoading.compareAndSet(false, true)) return
 
         viewModelScope.launch(Dispatchers.IO) {
             _isManualLoading.value = isManual
 
             try {
-                // STEP 1: Fetch suggestions FIRST and display immediately
-                try {
-                    coroutineScope {
-                        val habitDeferred = async { runCatching { fetchHabitBasedSimilarSongs() }.getOrDefault(emptyList()) }
-                        val chartDeferred = async { runCatching { AppleMusicScraper.fetchTopSongs(resolvedCode) }.getOrDefault(emptyList()) }
+                coroutineScope {
+                    launch { refreshPersonal(force) }
 
-                        val habitTracks = habitDeferred.await()
-                        val chartTracks = chartDeferred.await()
-
-                        val mergedTracks = mutableListOf<SuggestionTrack>()
-                        val seenKeys = mutableSetOf<String>()
-
-                        // 1. Prioritize habit-based similar songs first
-                        for (t in habitTracks) {
-                            val key = "${t.title.lowercase().trim()}_${t.artist.lowercase().trim()}"
-                            if (seenKeys.add(key)) {
-                                mergedTracks.add(t)
-                            }
-                        }
-
-                        // 2. Interleave and append trending chart songs
-                        for (t in chartTracks) {
-                            val key = "${t.title.lowercase().trim()}_${t.artist.lowercase().trim()}"
-                            if (seenKeys.add(key)) {
-                                mergedTracks.add(t)
-                            }
-                        }
-
-                        val unifiedSuggestions = mergedTracks.mapIndexed { idx, track ->
-                            track.copy(rank = idx + 1)
-                        }
-
-                        if (unifiedSuggestions.isNotEmpty()) {
-                            _suggestionTracks.value = unifiedSuggestions
-                            val artists = AppleMusicScraper.getTrendingArtists(unifiedSuggestions)
-                            _suggestionArtists.value = artists
-                            SearchCache.saveSuggestions(context, region = resolvedCode, tracks = unifiedSuggestions, artists = artists)
+                    launch {
+                        val charts = runCatching { AppleMusicScraper.fetchTopSongs(resolvedCode) }.getOrDefault(emptyList())
+                        if (charts.isNotEmpty()) {
+                            SearchCache.saveSuggestions(
+                                context,
+                                region = resolvedCode,
+                                tracks = charts,
+                                artists = AppleMusicScraper.getTrendingArtists(charts)
+                            )
                         }
                     }
-                } catch (e: Exception) {
-                    Log.e(TAG, "Failed to fetch unified suggestions", e)
-                }
 
-                // STEP 2: THEN fetch everything else in search concurrently
-                coroutineScope {
                     launch {
                         try {
                             val albums = AppleMusicScraper.fetchTopAlbums(resolvedCode)
@@ -251,67 +234,68 @@ class SuggestionsViewModel @Inject constructor(
         }
     }
 
-    private suspend fun fetchHabitBasedSimilarSongs(): List<SuggestionTrack> {
-        val recentTracks = runCatching { musicRepository.getRecentlyPlayed(20).firstOrNull() }.getOrNull().orEmpty()
-        if (recentTracks.isEmpty()) return emptyList()
+    private val personalLock = Mutex()
+    private var personalBasis = emptyList<String>()
+    private var personalSource: Boolean? = null
+    private var personalAt = 0L
 
-        val recentIds = recentTracks.map { it.id }.toSet()
-        val candidateTracks = mutableListOf<Track>()
-
-        // 1. Take up to 3 distinct seed tracks from recent listening for YouTube related recommendations
-        val seedTracks = recentTracks.distinctBy { it.artist.lowercase().trim() }.take(3)
-        for (seed in seedTracks) {
-            val similar = runCatching { musicRepository.getSimilarTracks(seed).getOrNull() }.getOrNull().orEmpty()
-            for (track in similar) {
-                if (!recentIds.contains(track.id) && candidateTracks.none { it.id == track.id }) {
-                    candidateTracks.add(track)
-                }
+    /** Songs similar to what is listened to most and what was played last. */
+    private suspend fun refreshPersonal(force: Boolean) {
+        if (!personalLock.tryLock()) return
+        try {
+            val latest = musicRepository.getRecentlyPlayed(50).firstOrNull().orEmpty() +
+                musicRepository.getSpotifyRecentlyPlayed().firstOrNull().orEmpty()
+            val summary = ListeningStats.summary(ReplayPeriod.ALL_TIME)
+            val mostPlayed = summary.songs.map { it.song }
+            val seeds = suggestionSeeds(mostPlayed, latest)
+            val shown = SearchCache.getCachedSuggestions(context)?.personalizedTracks.orEmpty()
+            if (seeds.isEmpty()) {
+                if (shown.isNotEmpty()) SearchCache.saveSuggestions(context, personalizedTracks = emptyList())
+                return
             }
-        }
+            val basis = seeds.map { it.id }
+            val connected = sessionManager.isSpotifyConnected.value
+            val now = System.currentTimeMillis()
+            // The list must not change under the user after every single song.
+            val upToDate = personalSource == connected && (basis == personalBasis || now - personalAt < 30 * 60_000)
+            if (!force && shown.isNotEmpty() && upToDate) return
 
-        // 2. Identify top favorite artists from user's listening habits
-        val topArtists = recentTracks
-            .map { it.artist.trim() }
-            .filter { it.isNotBlank() && !it.equals("Unknown", ignoreCase = true) && !it.equals("Unknown Artist", ignoreCase = true) }
-            .groupingBy { it }
-            .eachCount()
-            .entries
-            .sortedByDescending { it.value }
-            .map { it.key }
-            .take(2)
-
-        for (artist in topArtists) {
-            if (candidateTracks.size >= 16) break
-            val artistSongs = runCatching {
-                YouTube.search("$artist songs", YouTube.SearchFilter.FILTER_SONG).getOrNull()
-                    ?.items?.filterIsInstance<SongItem>().orEmpty()
-            }.getOrDefault(emptyList())
-
-            for (song in artistSongs) {
-                if (!recentIds.contains(song.id) && candidateTracks.none { it.id == song.id }) {
-                    candidateTracks.add(
-                        Track(
-                            id = song.id,
-                            title = song.title,
-                            artist = song.artists.joinToString(", ") { it.name }.ifBlank { artist },
-                            album = song.album?.name ?: "",
-                            albumImageUrl = song.thumbnail,
-                            durationMs = (song.duration ?: 0) * 1000L,
-                            source = "youtube"
-                        )
+            val heard = latest + mostPlayed
+            var similar = coroutineScope {
+                seeds.map { seed -> async { musicRepository.getSimilarTracks(seed).getOrNull().orEmpty() } }.awaitAll()
+            }
+            var picked = pickSuggestions(similar, heard)
+            if (picked.size < SUGGESTION_COUNT) {
+                val artists = seeds.map { ListeningStats.primaryArtist(it.artist) ?: it.artist }.take(3)
+                similar = similar + coroutineScope {
+                    artists.map { async { musicRepository.getArtistTopSongs(it).getOrNull().orEmpty() } }.awaitAll()
+                }
+                picked = pickSuggestions(similar, heard)
+            }
+            if (picked.isEmpty()) return
+            SearchCache.saveSuggestions(
+                context,
+                personalizedTracks = picked.mapIndexed { index, track ->
+                    SuggestionTrack(
+                        rank = index + 1,
+                        title = track.title,
+                        artist = track.artist,
+                        thumbnailUrl = track.albumImageUrl.ifBlank { null },
+                        id = track.id,
+                        album = track.album,
+                        durationMs = track.durationMs
                     )
                 }
-            }
-        }
-
-        return candidateTracks.distinctBy { it.id }.take(16).mapIndexed { idx, track ->
-            SuggestionTrack(
-                rank = idx + 1,
-                title = track.title,
-                artist = track.artist,
-                thumbnailUrl = track.albumImageUrl,
-                appleMusicUrl = "https://www.youtube.com/watch?v=${track.id}"
             )
+            personalBasis = basis
+            personalSource = connected
+            personalAt = now
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to find songs similar to the listening history", e)
+        } finally {
+            personalLock.unlock()
         }
     }
 
@@ -322,6 +306,20 @@ class SuggestionsViewModel @Inject constructor(
     }
 
     fun playTrack(track: SuggestionTrack, onPlay: (Track) -> Unit) {
+        if (track.id != null) {
+            onPlay(
+                Track(
+                    id = track.id,
+                    title = track.title,
+                    artist = track.artist,
+                    album = track.album.orEmpty(),
+                    albumImageUrl = track.thumbnailUrl.orEmpty(),
+                    durationMs = track.durationMs,
+                    source = if (isSpotifyId(track.id)) "spotify" else "youtube"
+                )
+            )
+            return
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val query = "${track.title} ${track.artist}"
             YouTube.search(query, YouTube.SearchFilter.FILTER_SONG).onSuccess { searchResult ->

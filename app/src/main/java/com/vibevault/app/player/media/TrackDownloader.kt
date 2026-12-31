@@ -26,7 +26,14 @@ private val UnsafeFileChars = Regex("[\\\\/:*?\"<>|\\p{Cntrl}]")
 /** "Artist - Title" plus the extension that fits the stream, judged by its first four bytes. */
 internal fun downloadFileName(artist: String, title: String, head: ByteArray): String {
     val magic = head.take(4).fold(0) { acc, byte -> (acc shl 8) or (byte.toInt() and 0xFF) }
-    val extension = if (magic == WEBM_MAGIC) "webm" else "m4a"
+    val extension = when {
+        magic == WEBM_MAGIC -> "webm"
+        magic == 0x664C6143 -> "flac" // fLaC
+        magic == 0x4F676753 -> "ogg" // OggS
+        magic == 0x52494646 -> "wav" // RIFF
+        magic ushr 8 == 0x494433 || magic ushr 21 == 0x7FF && magic ushr 17 and 3 != 0 -> "mp3" // ID3 or an MPEG frame
+        else -> "m4a"
+    }
     // File names are limited to 255 bytes, and a character can take three.
     val name = "$artist - $title".replace(UnsafeFileChars, "_").take(80).trim(' ', '.')
     return "$name.$extension"
@@ -45,7 +52,7 @@ class TrackDownloader @Inject constructor(
             maxRangeBytesProvider = StreamHealthProber::maxRangeBytesForStreamUrl,
             onStreamRefused = { url, _ -> streamResolver.onStreamRefused(url) },
         ),
-        streamResolver,
+        streamResolver::resolveForDownload,
     )
 
     /** Saves [track] into [folder], a tree from the system folder picker, and returns the file name. */

@@ -130,6 +130,8 @@ import com.vibevault.app.ui.components.FloatingFrostedBottomSheet
 import com.vibevault.app.ui.components.IconButton
 import com.vibevault.app.ui.components.Material3SettingsGroup
 import com.vibevault.app.ui.components.Material3SettingsItem
+import com.vibevault.app.ui.components.SongMenuButton
+import com.vibevault.app.domain.model.Track
 import com.vibevault.app.ui.navigation.Screen
 import com.vibevault.app.ui.utils.backToMain
 import com.vibevault.app.ui.viewmodels.ListenTogetherViewModel
@@ -1695,7 +1697,21 @@ private fun WaitingForYouSection(
                     )
                 },
                 onReject = { onRejectSuggestion(suggestion.suggestionId) },
-                onApprove = { onApproveSuggestion(suggestion.suggestionId) }
+                onApprove = { onApproveSuggestion(suggestion.suggestionId) },
+                menu = {
+                    val song = suggestion.trackInfo
+                    SongMenuButton(
+                        Track(
+                            id = song.id,
+                            title = song.title,
+                            artist = song.artist,
+                            album = song.album.orEmpty(),
+                            albumImageUrl = song.thumbnail.orEmpty(),
+                            durationMs = song.duration
+                        ),
+                        onAddToQueue = null
+                    )
+                }
             )
         }
     }
@@ -1708,7 +1724,8 @@ private fun WaitingRow(
     subtitle: String?,
     leading: @Composable () -> Unit,
     onReject: () -> Unit,
-    onApprove: () -> Unit
+    onApprove: () -> Unit,
+    menu: @Composable () -> Unit = {}
 ) {
     val scheme = MaterialTheme.colorScheme
 
@@ -1756,6 +1773,7 @@ private fun WaitingRow(
                 content = scheme.onPrimary,
                 onClick = onApprove
             )
+            menu()
         }
     }
 }

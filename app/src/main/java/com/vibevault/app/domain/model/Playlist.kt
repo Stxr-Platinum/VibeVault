@@ -9,5 +9,7 @@ data class Playlist(
     val description: String? = null,
     val coverUrl: String? = null,
     val ownerName: String? = null,
+    /** The Spotify account that made it; null when not known. */
+    val ownerId: String? = null,
     val trackCount: Int = 0
 )

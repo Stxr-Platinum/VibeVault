@@ -11,10 +11,16 @@ import androidx.media3.datasource.cache.ContentMetadataMutations
 import com.music.innertube.YouTube
 import com.music.innertube.models.SongItem
 import com.music.innertube.models.YTItem
+import com.music.jiosaavn.matcher.SaavnMatcher
 import com.vibevault.app.constants.AudioQuality
 import com.vibevault.app.constants.AudioQualityKey
 import com.vibevault.app.constants.SaavnAudioQuality
-import com.vibevault.app.core.session.SessionManager
+import com.vibevault.app.data.sources.JIOSAAVN_SOURCE
+import com.vibevault.app.data.sources.SourceConfig
+import com.vibevault.app.data.sources.SourceKind
+import com.vibevault.app.data.sources.SourceRegistry
+import com.vibevault.app.data.sources.YOUTUBE_SOURCE
+import com.vibevault.app.data.sources.addon.AddonClient
 import com.vibevault.app.data.spotify.isSpotifyId
 import com.vibevault.app.data.youtube.YTPlayerUtils
 import com.vibevault.app.extensions.toEnum
@@ -32,6 +38,7 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import timber.log.Timber
 import java.io.IOException
@@ -47,13 +54,14 @@ internal class StreamSourceChangedException : IOException("Stream source changed
 class StreamResolver internal constructor(
     private val context: Context,
     private val mediaCache: Lazy<Cache>,
-    private val isSpotifyConnected: () -> Boolean,
+    private val sources: Lazy<SourceRegistry>,
+    private val spotifyPlays: () -> Boolean,
 ) : ResolvingDataSource.Resolver {
     @Inject constructor(
         @ApplicationContext context: Context,
         mediaCache: Lazy<Cache>,
-        sessionManager: SessionManager,
-    ) : this(context, mediaCache, { sessionManager.isSpotifyConnected.value })
+        sources: Lazy<SourceRegistry>,
+    ) : this(context, mediaCache, sources, { sources.get().spotifyPlays.value })
 
     private val resolverScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val videoIdCache = ConcurrentHashMap<String, String>()
@@ -62,8 +70,8 @@ class StreamResolver internal constructor(
     private val youTubeOnlyTracks: MutableSet<String> = ConcurrentHashMap.newKeySet()
     private val bestQualityTracks: MutableSet<String> = ConcurrentHashMap.newKeySet()
 
-    /** While Spotify is connected its songs play in the web player and nowhere else. */
-    fun belongsToWebPlayer(mediaId: String): Boolean = isSpotifyId(cleanTrackId(mediaId)) && isSpotifyConnected()
+    /** While Spotify is connected and switched on, its songs play in the web player and nowhere else. */
+    fun belongsToWebPlayer(mediaId: String): Boolean = isSpotifyId(cleanTrackId(mediaId)) && spotifyPlays()
 
     fun onStreamRefused(url: String) {
         streamUrlCache.invalidateByUrl(url)
@@ -85,7 +93,7 @@ class StreamResolver internal constructor(
         invalidateCacheForTrack(trackId)
     }
 
-    /** From now on [mediaId] is served by YouTube only, never JioSaavn. Re-prepare the player to apply it. */
+    /** From now on [mediaId] is served by YouTube only, no other source. Re-prepare the player to apply it. */
     fun forceOriginalYouTube(mediaId: String) {
         bestQualityTracks.remove(cleanTrackId(mediaId))
         youTubeOnlyTracks.add(cleanTrackId(mediaId))
@@ -97,6 +105,30 @@ class StreamResolver internal constructor(
         youTubeOnlyTracks.remove(cleanTrackId(mediaId))
         bestQualityTracks.add(cleanTrackId(mediaId))
         invalidateCacheForTrack(mediaId)
+    }
+
+    /** The sources changed: every song but [currentId] picks its stream again. */
+    fun forgetStreams(currentId: String?) {
+        val current = currentId?.let(::cleanTrackId)
+        (inFlightResolutions.keys - current).forEach { streamUrlCache.invalidate(it.orEmpty()) }
+        streamUrlCache.invalidateAll(current)
+    }
+
+    /** Whether the cached audio of [mediaId] came from the source called [sourceId]. */
+    fun isFrom(mediaId: String, sourceId: String): Boolean = cacheKeyIsFrom(streamCacheKey(mediaId), sourceId)
+
+    private fun cacheKeyIsFrom(key: String, sourceId: String): Boolean {
+        val metadata = mediaCache.get().getContentMetadata(key)
+        val source = metadata.get(SOURCE_ID_KEY, null as String?)
+            // Cached before sources had names, when there was only JioSaavn besides YouTube.
+            ?: metadata.get(SOURCE_TAG_KEY, null as String?)?.takeUnless { it.startsWith("yt:") }?.let { JIOSAAVN_SOURCE }
+        return source == sourceId
+    }
+
+    /** Deletes all cached audio of a source that was switched off or removed. */
+    suspend fun evictSource(sourceId: String) = withContext(Dispatchers.IO) {
+        val cache = mediaCache.get()
+        cache.keys.toList().filter { cacheKeyIsFrom(it, sourceId) }.forEach(cache::removeResource)
     }
 
     /** Deletes the cached audio bytes. Only safe while no player is reading them. */
@@ -134,66 +166,110 @@ class StreamResolver internal constructor(
     }
 
     /**
-     * Playable URL for a track. A YouTube id goes straight to the player endpoint; any other id races a
-     * direct JioSaavn match against YouTube search and playback, cancelling the slower one.
+     * Playable URL for a track, from the user's sources in their order. A YouTube id goes straight to YouTube's
+     * player endpoint; any other id is searched for there.
      */
     internal suspend fun resolveForTrackFast(
         trackId: String,
         title: String,
         artist: String,
         durationSec: Int?,
+        forDownload: Boolean = false,
     ): CachedStreamUrl {
         val cleanId = cleanTrackId(trackId)
         val key = cleanId.ifBlank { buildQuery(title, artist).replace('/', ' ') }
         if (key.isBlank()) throw IOException("Track has no id and no title")
+        if (forDownload) {
+            val enabled = sources.get().enabled()
+            val allowed = enabled.filter { it.allowDownloads }
+            // The stream that plays may come from an add-on that does not allow downloads.
+            if (allowed.size < enabled.size) return findStream(key, cleanId, title, artist, durationSec, allowed).stream
+        }
         streamUrlCache[key]?.let { return it }
 
         val generation = streamUrlCache.generation(key)
         val deferred = inFlightResolutions.computeIfAbsent(key) {
             resolverScope.async {
-                val youTubeOnly = key in youTubeOnlyTracks
-                val bestSaavn = if (key in bestQualityTracks) {
-                    YTPlayerUtils.resolveSaavnDirect(key, context, title, artist, durationSec, SaavnAudioQuality.QUALITY_320)
-                } else null
-                val data = when {
-                    bestSaavn != null -> bestSaavn
-                    isYouTubeVideoId(cleanId) -> resolvePlayback(cleanId, title, artist, durationSec, youTubeOnly, best = key in bestQualityTracks)
-                    youTubeOnly -> resolveViaYouTubeSearch(key, title, artist, durationSec)
-                    else -> raceFirstSuccess<YTPlayerUtils.PlaybackData>(
-                        {
-                            resolveSaavnDirectForTrack(key, title, artist, durationSec)
-                                ?: throw IOException("No certain JioSaavn match for '$title'")
-                        },
-                        { resolveViaYouTubeSearch(key, title, artist, durationSec) },
-                    )
-                }
-                if (!isPlayableStreamUrl(data.streamUrl, System.currentTimeMillis())) {
-                    throw IOException("Unusable stream URL for '$title'")
-                }
-                YTPlayerUtils.rememberStream(key, data)
+                val found = findStream(key, cleanId, title, artist, durationSec, sources.get().enabled())
+                YTPlayerUtils.rememberStream(key, found.stream.clientName, found.stream.url)
                 streamUrlCache.put(
                     mediaId = key,
-                    url = data.streamUrl,
-                    requestHeaders = data.streamHeaders,
-                    clientName = data.streamClient,
-                    expiresInSeconds = (data.streamExpiresInSeconds - 60).coerceAtLeast(30),
+                    url = found.stream.url,
+                    requestHeaders = found.stream.requestHeaders,
+                    clientName = found.stream.clientName,
+                    expiresInSeconds = (found.expiresInSeconds - 60).coerceAtLeast(30),
                     expectedGeneration = generation,
                 )
-                CachedStreamUrl(data.streamUrl, data.streamHeaders, data.streamClient)
+                found.stream
             }
         }
         deferred.invokeOnCompletion { inFlightResolutions.remove(key, deferred) }
         return deferred.await()
     }
 
-    /** JioSaavn stream found from the track's own metadata, or null unless artist, title and duration agree. */
-    internal suspend fun resolveSaavnDirectForTrack(
-        trackId: String,
+    private class FoundStream(val stream: CachedStreamUrl, val expiresInSeconds: Int)
+
+    private suspend fun findStream(
+        key: String,
+        videoId: String,
         title: String,
         artist: String,
         durationSec: Int?,
-    ): YTPlayerUtils.PlaybackData? =
-        YTPlayerUtils.resolveSaavnDirect(cleanTrackId(trackId), context, title, artist, durationSec)
+        enabled: List<SourceConfig>,
+    ): FoundStream {
+        val best = key in bestQualityTracks
+        val inOrder = when {
+            key in youTubeOnlyTracks -> enabled.filter { it.kind == SourceKind.YOUTUBE }
+            best -> enabled.sortedBy { it.kind == SourceKind.YOUTUBE }
+            else -> enabled
+        }
+        return raceInOrder(
+            if (best) BEST_HEAD_START_MS else HEAD_START_MS,
+            inOrder.map { source ->
+                suspend {
+                    when (source.kind) {
+                        SourceKind.ADDON -> fromAddon(source, key, title, artist, durationSec, best)
+                        SourceKind.JIOSAAVN -> YTPlayerUtils.resolveSaavn(
+                            key, context, title, artist, durationSec,
+                            strict = !isYouTubeVideoId(videoId),
+                            quality = SaavnAudioQuality.QUALITY_320.takeIf { best },
+                        )?.let { found(it, JIOSAAVN_SOURCE) } ?: throw IOException("No JioSaavn match for '$title'")
+                        SourceKind.YOUTUBE -> found(
+                            if (isYouTubeVideoId(videoId)) {
+                                resolvePlayback(videoId, best)
+                            } else {
+                                resolveViaYouTubeSearch(key, title, artist, durationSec)
+                            },
+                        )
+                    }
+                }
+            },
+        )
+    }
+
+    private fun found(data: YTPlayerUtils.PlaybackData, client: String = data.streamClient): FoundStream {
+        if (!isPlayableStreamUrl(data.streamUrl, System.currentTimeMillis())) throw IOException("Unusable stream URL")
+        return FoundStream(CachedStreamUrl(data.streamUrl, data.streamHeaders, client), data.streamExpiresInSeconds)
+    }
+
+    private suspend fun fromAddon(
+        source: SourceConfig,
+        key: String,
+        title: String,
+        artist: String,
+        durationSec: Int?,
+        best: Boolean,
+    ): FoundStream {
+        val tier = when (if (best) AudioQuality.HIGH else audioQuality()) {
+            AudioQuality.HIGH -> AddonClient.TIER_LOSSLESS
+            AudioQuality.AUTO -> if (connectivityManager.isActiveNetworkMetered) AddonClient.TIER_HIGH else AddonClient.TIER_LOSSLESS
+            AudioQuality.LOW -> AddonClient.TIER_LOW
+        }
+        val stream = sources.get().addon(source).find(SaavnMatcher.Target(title, artist, durationSec), tier)
+            ?.takeIf { isPlayableStreamUrl(it.url, System.currentTimeMillis()) && !YTPlayerUtils.hasFailed(key, it.url) }
+            ?: throw IOException("${source.displayName} has no stream for '$title'")
+        return FoundStream(CachedStreamUrl(stream.url, stream.headers, source.id), ADDON_STREAM_SECONDS)
+    }
 
     private suspend fun resolveViaYouTubeSearch(
         key: String,
@@ -204,29 +280,21 @@ class StreamResolver internal constructor(
         val videoId = videoIdCache[key]
             ?: searchVideoId(buildQuery(title, artist).ifBlank { key }, title, artist, durationSec)
                 .also { videoIdCache[key] = it }
-        return resolvePlayback(videoId, title, artist, durationSec, youTubeOnly = true, best = key in bestQualityTracks)
+        return resolvePlayback(videoId, best = key in bestQualityTracks)
     }
 
-    private suspend fun resolvePlayback(
-        videoId: String,
-        title: String,
-        artist: String,
-        durationSec: Int?,
-        youTubeOnly: Boolean,
-        best: Boolean,
-    ): YTPlayerUtils.PlaybackData = YTPlayerUtils.playerResponseForPlayback(
-        videoId = videoId,
-        audioQuality = if (best) {
-            AudioQuality.HIGH
-        } else {
-            context.dataStore.getAsync(AudioQualityKey, AudioQuality.AUTO.name).toEnum(defaultValue = AudioQuality.AUTO)
-        },
-        connectivityManager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager,
-        context = context.takeUnless { youTubeOnly || best },
-        hintTitle = title,
-        hintArtist = artist,
-        hintDurationSec = durationSec,
-    ).getOrThrow()
+    private val connectivityManager: ConnectivityManager
+        get() = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+
+    private suspend fun audioQuality(): AudioQuality =
+        context.dataStore.getAsync(AudioQualityKey, AudioQuality.AUTO.name).toEnum(defaultValue = AudioQuality.AUTO)
+
+    private suspend fun resolvePlayback(videoId: String, best: Boolean): YTPlayerUtils.PlaybackData =
+        YTPlayerUtils.playerResponseForPlayback(
+            videoId = videoId,
+            audioQuality = if (best) AudioQuality.HIGH else audioQuality(),
+            connectivityManager = connectivityManager,
+        ).getOrThrow()
 
     private suspend fun searchItems(query: String, filter: YouTube.SearchFilter): List<YTItem> =
         withTimeoutOrNull(SEARCH_TIMEOUT_MS) { YouTube.search(query, filter).getOrNull()?.items }.orEmpty()
@@ -273,7 +341,7 @@ class StreamResolver internal constructor(
      * Marks the cached bytes under [key] as coming from [url]'s file. Throws when they came from another
      * file (JioSaavn against YouTube, or another format): appending to those would corrupt the audio.
      */
-    private fun claimCacheForSource(key: String, url: String) {
+    private fun claimCacheForSource(key: String, url: String, client: String?) {
         val cache = mediaCache.get()
         val tag = streamSourceTag(url)
         val metadata = cache.getContentMetadata(key)
@@ -283,6 +351,8 @@ class StreamResolver internal constructor(
             cache.getCachedSpans(key).isNotEmpty()
         if (hasOtherSource) cache.removeResource(key)
         val mutations = ContentMetadataMutations().set(SOURCE_TAG_KEY, tag)
+            // YouTube's client is one of many names; the others are called what the source is.
+            .set(SOURCE_ID_KEY, client?.takeUnless { tag.startsWith("yt:") } ?: YOUTUBE_SOURCE)
         ContentMetadataMutations.setContentLength(mutations, C.LENGTH_UNSET.toLong())
         cache.applyContentMetadataMutations(key, mutations)
         if (hasOtherSource) throw StreamSourceChangedException()
@@ -295,7 +365,12 @@ class StreamResolver internal constructor(
         return resolveDataSpec(dataSpec)
     }
 
-    override fun resolveDataSpec(dataSpec: DataSpec): DataSpec {
+    /** [resolveDataSpec] for a download, which some add-ons do not allow. */
+    fun resolveForDownload(dataSpec: DataSpec): DataSpec = resolve(dataSpec, forDownload = true)
+
+    override fun resolveDataSpec(dataSpec: DataSpec): DataSpec = resolve(dataSpec, forDownload = false)
+
+    private fun resolve(dataSpec: DataSpec, forDownload: Boolean): DataSpec {
         val uri = dataSpec.uri
         val resolvedStream: CachedStreamUrl? = if (uri.scheme == "vibevault" && uri.authority == "stream") {
             val trackId = uri.getQueryParameter("id").orEmpty()
@@ -305,7 +380,7 @@ class StreamResolver internal constructor(
 
             runBlocking {
                 try {
-                    resolveForTrackFast(trackId, title, artist, durationSec)
+                    resolveForTrackFast(trackId, title, artist, durationSec, forDownload)
                 } catch (e: Exception) {
                     Timber.e(e, "Failed to resolve stream for id=$trackId, title=$title")
                     if (e is IOException) throw e
@@ -317,7 +392,7 @@ class StreamResolver internal constructor(
         }
 
         val targetStreamUrl = resolvedStream?.url ?: uri.toString()
-        dataSpec.key?.let { claimCacheForSource(it, targetStreamUrl) }
+        dataSpec.key?.let { claimCacheForSource(it, targetStreamUrl, resolvedStream?.clientName) }
         val parsedUri = android.net.Uri.parse(targetStreamUrl)
         val host = parsedUri.host.orEmpty()
         val isYouTubeMediaHost = host.endsWith("googlevideo.com") ||
@@ -358,5 +433,10 @@ class StreamResolver internal constructor(
     private companion object {
         const val SEARCH_TIMEOUT_MS = 3_500L
         const val SOURCE_TAG_KEY = "vibevault_source"
+        const val SOURCE_ID_KEY = "vibevault_source_id"
+        /** How long a source has to itself before the next one starts too. */
+        const val HEAD_START_MS = 1_500L
+        const val BEST_HEAD_START_MS = 4_000L
+        const val ADDON_STREAM_SECONDS = 1_800
     }
 }

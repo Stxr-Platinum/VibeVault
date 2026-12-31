@@ -12,6 +12,7 @@ internal class FakeWebPlayer : WebPlayer {
     override val playbackState = MutableStateFlow<WebPlaybackState?>(null)
     override val events = MutableSharedFlow<WebPlayerEvent>(extraBufferCapacity = 8)
     val calls = mutableListOf<String>()
+    var alive = true
 
     private fun call(name: String): Boolean { calls += name; return true }
     override fun ensureStarted(spDc: String?) { call("start $spDc") }
@@ -20,7 +21,8 @@ internal class FakeWebPlayer : WebPlayer {
     override suspend fun resume() = call("resume")
     override suspend fun seekTo(positionMs: Long) = call("seek $positionMs")
     override suspend fun setVolume(level: Float) = call("volume $level")
-    override fun reload() { call("reload") }
+    override suspend fun isAlive() = alive
+    override fun reload() { isReady.value = false; call("reload") }
 
     fun plays(trackId: String, positionMs: Long = 1, durationMs: Long = 200_000, paused: Boolean = false) {
         playbackState.value = WebPlaybackState(WebPlaybackState.TRACK + trackId, false, paused, false, positionMs, System.currentTimeMillis(), durationMs)

@@ -142,7 +142,7 @@ class WebPlaybackEngineTest {
     }
 
     @Test fun `the stream resolver refuses Spotify's songs while connected, and only those`() {
-        val resolver = StreamResolver(ContextWrapper(null), { error("no cache here") }) { connected.value }
+        val resolver = StreamResolver(ContextWrapper(null), { error("no cache here") }, { error("no sources here") }) { connected.value }
         assertTrue(resolver.belongsToWebPlayer(one.id))
         assertTrue(resolver.belongsToWebPlayer("track/${one.id}"))
         assertFalse(resolver.belongsToWebPlayer(youTube.id))

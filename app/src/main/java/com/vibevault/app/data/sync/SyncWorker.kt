@@ -7,11 +7,13 @@ import androidx.work.WorkerParameters
 import com.vibevault.app.data.local.dao.PlaylistDao
 import com.vibevault.app.data.local.dao.LikedSongDao
 import com.vibevault.app.data.local.dao.LogDao
+import com.vibevault.app.data.remote.PlaylistRemote
 import com.vibevault.app.data.remote.dto.LikeDto
 import com.vibevault.app.data.remote.dto.PlaylistDto
 import com.vibevault.app.data.remote.dto.PlaylistTrackDto
 import com.vibevault.app.core.session.SessionManager
 import com.vibevault.app.data.spotify.MyspotiRuntime
+import com.vibevault.app.domain.repository.MusicRepository
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -32,6 +34,8 @@ class SyncWorker(
         fun playlistDao(): PlaylistDao
         fun logDao(): LogDao
         fun postgrest(): Postgrest
+        fun playlistRemote(): PlaylistRemote
+        fun musicRepository(): MusicRepository
         fun sessionManager(): SessionManager
         fun myspotiRuntime(): MyspotiRuntime
     }
@@ -45,6 +49,7 @@ class SyncWorker(
     private lateinit var playlistDao: PlaylistDao
     private lateinit var logDao: LogDao
     private lateinit var postgrest: Postgrest
+    private lateinit var playlistRemote: PlaylistRemote
     private lateinit var sessionManager: SessionManager
 
     override suspend fun doWork(): Result {
@@ -56,9 +61,10 @@ class SyncWorker(
         playlistDao = entryPoint.playlistDao()
         logDao = entryPoint.logDao()
         postgrest = entryPoint.postgrest()
+        playlistRemote = entryPoint.playlistRemote()
         sessionManager = entryPoint.sessionManager()
 
-        val spotifyDone = entryPoint.myspotiRuntime().flushSync()
+        val spotifyDone = entryPoint.myspotiRuntime().flushSync() and entryPoint.musicRepository().flushPlaylistChanges()
 
         val userId = sessionManager.userId ?: return if (spotifyDone) Result.success() else retry()
 
@@ -110,8 +116,8 @@ class SyncWorker(
         val unsyncedPlaylists = playlistDao.getUnsyncedPlaylists()
         if (unsyncedPlaylists.isEmpty()) return
 
-        for (playlist in unsyncedPlaylists) {
-            postgrest.from("playlists").upsert(
+        playlistRemote.savePlaylists(
+            unsyncedPlaylists.map { playlist ->
                 PlaylistDto(
                     id = playlist.id,
                     userId = userId,
@@ -124,18 +130,16 @@ class SyncWorker(
                     isDeleted = playlist.isDeleted,
                     clientTimestamp = Instant.ofEpochMilli(playlist.clientTimestamp).toString()
                 )
-            )
-        }
+            }
+        )
         playlistDao.markSynced(unsyncedPlaylists.map { it.id })
     }
 
     private suspend fun syncPlaylistTracks() {
         val unsyncedTracks = playlistDao.getUnsyncedPlaylistTracks()
-        if (unsyncedTracks.isEmpty()) return
-
-        for (ref in unsyncedTracks) {
-            postgrest.from("playlist_tracks").upsert(
-                listOf(
+        for (refs in unsyncedTracks.chunked(500)) {
+            playlistRemote.savePlaylistTracks(
+                refs.map { ref ->
                     PlaylistTrackDto(
                         playlistId = ref.playlistId,
                         trackId = ref.trackId,
@@ -148,11 +152,9 @@ class SyncWorker(
                         isDeleted = ref.isDeleted,
                         clientTimestamp = Instant.ofEpochMilli(ref.clientTimestamp).toString()
                     )
-                )
-            ) {
-                onConflict = "playlist_id, track_id"
-            }
-            playlistDao.markTrackSynced(ref.playlistId, ref.trackId)
+                }
+            )
+            refs.groupBy({ it.playlistId }, { it.trackId }).forEach { (playlistId, ids) -> playlistDao.markTracksSynced(playlistId, ids) }
         }
     }
 

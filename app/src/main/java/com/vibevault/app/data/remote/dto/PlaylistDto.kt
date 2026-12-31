@@ -14,6 +14,9 @@ data class PlaylistDto(
     @SerialName("description") val description: String? = null,
     @SerialName("cover_url") val coverUrl: String? = null,
     @SerialName("is_public") val isPublic: Boolean = false,
+    /** Sent even when false: otherwise a song that was removed and added again stays removed in Supabase. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault
     @SerialName("is_deleted") val isDeleted: Boolean = false,
     @SerialName("track_count") val trackCount: Int = 0,
     @SerialName("duration_ms") val durationMs: Long = 0,

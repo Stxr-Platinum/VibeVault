@@ -28,15 +28,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BlurOff
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -80,6 +76,7 @@ import com.vibevault.app.constants.UseMinimalisticPlayerDesignKey
 import com.vibevault.app.constants.UseNewPlayerDesignKey
 import com.vibevault.app.ui.components.DefaultDialog
 import com.vibevault.app.ui.components.EnumDialog
+import com.vibevault.app.ui.components.FrostedTopBarScaffold
 import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.Material3SettingsGroup
 import com.vibevault.app.ui.components.Material3SettingsItem
@@ -98,7 +95,6 @@ import kotlin.math.roundToInt
 @Composable
 fun AppearanceSettings(
     navController: NavController,
-    scrollBehavior: TopAppBarScrollBehavior,
     activity: Activity,
     snackbarHostState: SnackbarHostState,
 ) {
@@ -527,19 +523,9 @@ fun AppearanceSettings(
         }
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.appearance)) },
-                scrollBehavior = scrollBehavior,
-                navigationIcon = {
-                    IconButton(onClick = navController::navigateUp) {
-                        Icon(painterResource(R.drawable.arrow_back), contentDescription = null)
-                    }
-                }
-            )
-        }
+    FrostedTopBarScaffold(
+        title = stringResource(R.string.appearance),
+        onBack = { navController.navigateUp() },
     ) { innerPadding ->
         LazyColumn(
             contentPadding = PaddingValues(

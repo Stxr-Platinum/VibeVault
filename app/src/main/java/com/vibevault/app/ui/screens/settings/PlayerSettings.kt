@@ -8,28 +8,25 @@ package com.vibevault.app.ui.screens.settings
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsetsSides
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Extension
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.pluralStringResource
 import androidx.compose.ui.res.stringResource
@@ -40,15 +37,13 @@ import com.vibevault.app.constants.AudioNormalizationKey
 import com.vibevault.app.constants.AudioOffload
 import com.vibevault.app.constants.AudioQuality
 import com.vibevault.app.constants.AudioQualityKey
-import com.vibevault.app.constants.EnableSaavnStreamingKey
-import com.vibevault.app.constants.SaavnAudioQuality
-import com.vibevault.app.constants.SaavnAudioQualityKey
 import com.vibevault.app.constants.CrossfadeCurve
 import com.vibevault.app.constants.CrossfadeCurveKey
 import com.vibevault.app.constants.CrossfadeDurationKey
 import com.vibevault.app.constants.CrossfadeEnabledKey
 import com.vibevault.app.constants.CrossfadeGaplessKey
 import com.vibevault.app.constants.CrossfadeManualSkipKey
+import com.vibevault.app.constants.EnableSponsorBlockDefault
 import com.vibevault.app.constants.EnableSponsorBlockKey
 import com.vibevault.app.ui.components.CrossfadeCurvePreview
 import com.vibevault.app.constants.AutoSkipNextOnErrorKey
@@ -58,10 +53,12 @@ import com.vibevault.app.constants.SkipSilenceKey
 import com.vibevault.app.constants.StopMusicOnTaskClearKey
 import com.vibevault.app.ui.components.DefaultDialog
 import com.vibevault.app.ui.components.EnumDialog
+import com.vibevault.app.ui.components.FrostedTopBarScaffold
 import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.Material3SettingsGroup
 import com.vibevault.app.ui.components.Material3SettingsItem
 import com.vibevault.app.ui.components.SettingsSwitch
+import com.vibevault.app.ui.navigation.Screen
 import com.vibevault.app.utils.rememberEnumPreference
 import com.vibevault.app.utils.rememberPreference
 import kotlin.math.roundToInt
@@ -70,7 +67,6 @@ import kotlin.math.roundToInt
 @Composable
 fun PlayerSettings(
     navController: NavController,
-    scrollBehavior: TopAppBarScrollBehavior,
 ) {
     val (audioQuality, onAudioQualityChange) = rememberEnumPreference(
         AudioQualityKey,
@@ -98,7 +94,7 @@ fun PlayerSettings(
     )
     val (sponsorBlockEnabled, _) = rememberPreference(
         EnableSponsorBlockKey,
-        defaultValue = false
+        defaultValue = EnableSponsorBlockDefault
     )
     val (skipSilence, onSkipSilenceChange) = rememberPreference(
         SkipSilenceKey,
@@ -129,14 +125,6 @@ fun PlayerSettings(
     val (resumeOnBluetoothConnect, onResumeOnBluetoothConnectChange) = rememberPreference(
         ResumeOnBluetoothConnectKey,
         defaultValue = false
-    )
-    val (saavnEnabled, _) = rememberPreference(
-        EnableSaavnStreamingKey,
-        defaultValue = true
-    )
-    val (saavnQuality, _) = rememberEnumPreference(
-        SaavnAudioQualityKey,
-        defaultValue = SaavnAudioQuality.QUALITY_320
     )
 
     var showAudioQualityDialog by remember {
@@ -207,28 +195,14 @@ fun PlayerSettings(
         }
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.player_and_audio)) },
-                navigationIcon = {
-                    IconButton(onClick = navController::navigateUp) {
-                        Icon(
-                            painter = painterResource(R.drawable.arrow_back),
-                            contentDescription = null
-                        )
-                    }
-                },
-                scrollBehavior = scrollBehavior
-            )
-        }
+    FrostedTopBarScaffold(
+        title = stringResource(R.string.player_and_audio),
+        onBack = { navController.navigateUp() },
     ) { innerPadding ->
         Column(
             Modifier
-                .padding(top = innerPadding.calculateTopPadding())
                 .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, bottom = LocalBottomBarPadding.current + 16.dp)
+                .padding(top = innerPadding.calculateTopPadding(), start = 16.dp, end = 16.dp, bottom = LocalBottomBarPadding.current + 16.dp)
         ) {
             Material3SettingsGroup(
                 title = stringResource(R.string.player),
@@ -248,21 +222,13 @@ fun PlayerSettings(
                         onClick = { showAudioQualityDialog = true },
                         isExpressive = true
                     ))
-                    // JioSaavn settings navigation
                     add(Material3SettingsItem(
-                        icon = painterResource(R.drawable.graphic_eq),
-                        title = { Text(stringResource(R.string.jiosaavn_settings)) },
-                        description = {
-                            Text(
-                                if (saavnEnabled) {
-                                    saavnQuality.toLabel()
-                                } else {
-                                    stringResource(R.string.jiosaavn_streaming_disabled)
-                                }
-                            )
-                        },
-                        onClick = { navController.navigate("settings/player/jio") },
-                        isExpressive = true
+                        icon = rememberVectorPainter(Icons.Filled.Extension),
+                        title = { Text("Sources") },
+                        description = { Text("Where songs play from, and audio add-ons") },
+                        onClick = { navController.navigate(Screen.Sources.route) },
+                        isExpressive = true,
+                        descriptionBelow = true
                     ))
                     // SponsorBlock settings navigation
                     add(Material3SettingsItem(

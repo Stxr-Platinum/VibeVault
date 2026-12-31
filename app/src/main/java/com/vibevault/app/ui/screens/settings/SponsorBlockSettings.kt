@@ -5,25 +5,16 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -32,6 +23,7 @@ import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
 import androidx.navigation.NavController
 import com.vibevault.app.R
+import com.vibevault.app.constants.EnableSponsorBlockDefault
 import com.vibevault.app.constants.EnableSponsorBlockKey
 import com.vibevault.app.constants.SponsorBlockShowToastKey
 import com.vibevault.app.constants.SponsorBlockSkipInteractionKey
@@ -40,21 +32,20 @@ import com.vibevault.app.constants.SponsorBlockSkipNonMusicKey
 import com.vibevault.app.constants.SponsorBlockSkipPreviewFillerKey
 import com.vibevault.app.constants.SponsorBlockSkipSelfPromoKey
 import com.vibevault.app.constants.SponsorBlockSkipSponsorKey
+import com.vibevault.app.ui.components.FrostedTopBarScaffold
 import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.Material3SettingsGroup
 import com.vibevault.app.ui.components.Material3SettingsItem
 import com.vibevault.app.ui.components.SettingsSwitch
 import com.vibevault.app.utils.rememberPreference
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SponsorBlockSettings(
     navController: NavController,
-    scrollBehavior: TopAppBarScrollBehavior? = null,
 ) {
     val (sponsorBlockEnabled, onSponsorBlockEnabledChange) = rememberPreference(
         EnableSponsorBlockKey,
-        defaultValue = true
+        defaultValue = EnableSponsorBlockDefault
     )
     val (skipNonMusic, onSkipNonMusicChange) = rememberPreference(
         SponsorBlockSkipNonMusicKey,
@@ -85,28 +76,14 @@ fun SponsorBlockSettings(
         defaultValue = true
     )
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.sponsorblock)) },
-                navigationIcon = {
-                    IconButton(onClick = navController::navigateUp) {
-                        Icon(
-                            Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = stringResource(R.string.back)
-                        )
-                    }
-                },
-                scrollBehavior = scrollBehavior
-            )
-        }
+    FrostedTopBarScaffold(
+        title = stringResource(R.string.sponsorblock),
+        onBack = { navController.navigateUp() },
     ) { innerPadding ->
         Column(
             modifier = Modifier
-                .padding(top = innerPadding.calculateTopPadding())
                 .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, bottom = LocalBottomBarPadding.current + 16.dp)
+                .padding(top = innerPadding.calculateTopPadding(), start = 16.dp, end = 16.dp, bottom = LocalBottomBarPadding.current + 16.dp)
         ) {
             Text(
                 text = stringResource(R.string.sponsorblock_desc),

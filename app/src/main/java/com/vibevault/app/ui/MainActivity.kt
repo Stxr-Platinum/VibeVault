@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.ui.layout.onSizeChanged
 import com.vibevault.app.ui.components.LocalBottomBarPadding
+import com.vibevault.app.ui.components.LocalPageBackground
 import com.vibevault.app.ui.components.MINI_PLAYER_HEIGHT
 import com.vibevault.app.ui.viewmodel.AuthViewModel
 import com.vibevault.app.core.session.SessionManager
@@ -68,6 +69,7 @@ import com.vibevault.app.ui.immersive.shell.immersiveHazeSource
 import com.vibevault.app.ui.immersive.shell.rememberImmersiveBackdrop
 import com.vibevault.app.ui.immersive.shell.rememberImmersiveHazeState
 import com.vibevault.app.ui.immersive.shell.rememberLiquidGlassActive
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -75,8 +77,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
@@ -97,7 +102,9 @@ import com.vibevault.app.ui.components.BottomTab
 import com.vibevault.app.ui.components.FLOATING_BAR_MAX_WIDTH
 import com.vibevault.app.ui.icons.BitChordIcons
 import com.vibevault.app.ui.navigation.AppNavHost
+import com.vibevault.app.ui.navigation.openTab
 import com.vibevault.app.ui.navigation.Screen
+import com.vibevault.app.ui.screens.search.SearchRequest
 import com.vibevault.app.constants.DynamicBackgroundKey
 import com.vibevault.app.constants.DynamicThemeKey
 import com.vibevault.app.constants.EnableHighRefreshRateKey
@@ -314,6 +321,8 @@ class MainActivity : ComponentActivity() {
                                 BottomTab("Library", BitChordIcons.Library),
                             )
                         }
+                        val searchRequest = remember { mutableStateOf<SearchRequest?>(null) }
+                        var lastSearchTap by remember { mutableLongStateOf(0L) }
                         val selectedTab = when {
                             currentRoute == Screen.Home.route -> 0
                             currentRoute == Screen.Search.route || currentRoute?.startsWith("search/") == true -> 1
@@ -377,13 +386,13 @@ class MainActivity : ComponentActivity() {
                                                                     3 -> Screen.Library.route
                                                                     else -> Screen.Home.route
                                                                 }
-                                                                if (currentRoute != targetRoute) {
-                                                                    navController.navigate(targetRoute) {
-                                                                        popUpTo(Screen.Home.route) { saveState = true }
-                                                                        launchSingleTop = true
-                                                                        restoreState = true
-                                                                    }
+                                                                if (targetRoute == Screen.Search.route) {
+                                                                    val now = android.os.SystemClock.uptimeMillis()
+                                                                    val doubleTap = now - lastSearchTap < android.view.ViewConfiguration.getDoubleTapTimeout()
+                                                                    searchRequest.value = if (doubleTap) SearchRequest.TYPE else SearchRequest.SHOW_ROOT
+                                                                    lastSearchTap = now
                                                                 }
+                                                                navController.openTab(targetRoute)
                                                             }
                                                         )
                                                     }
@@ -496,30 +505,43 @@ class MainActivity : ComponentActivity() {
                                 modifier = Modifier
                                     .fillMaxSize()
                                     .immersiveHazeSource()
-                                    .background(Color(0xFF050505))
                             ) {
-                                if (dynamicBackground) {
-                                    currentTrack?.let { track ->
-                                        coil.compose.AsyncImage(
-                                            model = track.albumImageUrl,
-                                            contentDescription = null,
-                                            contentScale = ContentScale.Crop,
-                                            modifier = Modifier
-                                                .fillMaxSize()
-                                                .scale(1.2f)
-                                                .alpha(0.85f)
-                                                .blur(22.dp)
-                                        )
+                                val pageBackground = rememberGraphicsLayer()
+                                Box(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .drawWithContent {
+                                            pageBackground.record { this@drawWithContent.drawContent() }
+                                            drawLayer(pageBackground)
+                                        }
+                                        .background(Color(0xFF050505))
+                                ) {
+                                    if (dynamicBackground) {
+                                        currentTrack?.let { track ->
+                                            coil.compose.AsyncImage(
+                                                model = track.albumImageUrl,
+                                                contentDescription = null,
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier
+                                                    .fillMaxSize()
+                                                    .scale(1.2f)
+                                                    .alpha(0.85f)
+                                                    .blur(22.dp)
+                                            )
+                                        }
+                                        // Deep dark overlay to keep text readable
+                                        Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
                                     }
-                                    // Deep dark overlay to keep text readable
-                                    Box(modifier = Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)))
                                 }
-                                AppNavHost(
-                                    navController = navController,
-                                    playerViewModel = playerViewModel,
-                                    startDestination = startDestination!!,
-                                    onReplayStoryOpenChange = { isReplayStoryOpen = it }
-                                )
+                                CompositionLocalProvider(LocalPageBackground provides pageBackground) {
+                                    AppNavHost(
+                                        navController = navController,
+                                        playerViewModel = playerViewModel,
+                                        startDestination = startDestination!!,
+                                        searchRequest = searchRequest,
+                                        onReplayStoryOpenChange = { isReplayStoryOpen = it }
+                                    )
+                                }
                             }
                         }
                         SpotifyWebPlayer(playerViewModel)

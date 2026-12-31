@@ -30,6 +30,9 @@ interface PlaylistDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertPlaylistFromRemote(playlist: PlaylistEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertPlaylistsFromRemote(playlists: List<PlaylistEntity>)
+
     @Update
     suspend fun updatePlaylist(playlist: PlaylistEntity)
 
@@ -40,6 +43,9 @@ interface PlaylistDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addTrackToPlaylist(crossRef: PlaylistTrackCrossRef)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun addTracksToPlaylists(crossRefs: List<PlaylistTrackCrossRef>)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun addTrackToPlaylistFromRemote(crossRef: PlaylistTrackCrossRef)
@@ -69,6 +75,6 @@ interface PlaylistDao {
     @Query("SELECT * FROM playlist_tracks WHERE isSynced = 0")
     suspend fun getUnsyncedPlaylistTracks(): List<PlaylistTrackCrossRef>
 
-    @Query("UPDATE playlist_tracks SET isSynced = 1 WHERE playlistId = :playlistId AND trackId = :trackId")
-    suspend fun markTrackSynced(playlistId: String, trackId: String)
+    @Query("UPDATE playlist_tracks SET isSynced = 1 WHERE playlistId = :playlistId AND trackId IN (:trackIds)")
+    suspend fun markTracksSynced(playlistId: String, trackIds: List<String>)
 }

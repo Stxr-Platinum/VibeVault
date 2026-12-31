@@ -250,17 +250,21 @@ private class ArtworkTransition {
     var job: Job? = null
 }
 
-/** [overlay] receives the shown track's id, or null while a transition covers the artwork. */
+/**
+ * A cover that changes in the chosen track transition [style]. [overlay] receives the shown track's
+ * id, or null while a transition covers the artwork.
+ */
 @Composable
-private fun TransitioningArtwork(
+internal fun TransitioningArtwork(
     track: Track,
     style: TrackTransitionStyle,
     reduceMotion: Boolean,
     directionFrom: (previousTrackId: String) -> Int,
     cornerRadius: (density: Float) -> Float,
-    bottomFade: () -> Float,
     modifier: Modifier = Modifier,
-    overlay: @Composable (settledTrackId: String?) -> Unit,
+    bottomFade: () -> Float = { 0f },
+    artworkPx: Int = ARTWORK_PX,
+    overlay: @Composable (settledTrackId: String?) -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -274,7 +278,7 @@ private fun TransitioningArtwork(
 
     val artworkKey = ArtworkKey.parse(track.albumImageUrl)
     LaunchedEffect(track.id, artworkKey) {
-        val bitmap = loadArtwork(context, track.albumImageUrl)
+        val bitmap = loadArtwork(context, track.albumImageUrl, artworkPx)
         val ink = if (activeStyle == TrackTransitionStyle.SKETCH && Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
             bitmap?.let { ArtworkContourExtractor.inkSketch(it) }
         } else {
@@ -401,11 +405,11 @@ private fun ArtworkImage(bitmap: Bitmap?) {
 }
 
 /** Software bitmap of the cover. Falls back to [url] itself, as not every video has a max-res thumbnail. */
-private suspend fun loadArtwork(context: Context, url: String): Bitmap? =
-    listOf(url.resize(ARTWORK_PX, ARTWORK_PX), url).distinct().firstNotNullOfOrNull { candidate ->
+private suspend fun loadArtwork(context: Context, url: String, px: Int): Bitmap? =
+    listOf(url.resize(px, px), url).distinct().firstNotNullOfOrNull { candidate ->
         val request = ImageRequest.Builder(context)
             .data(candidate)
-            .size(ARTWORK_PX)
+            .size(px)
             .scale(Scale.FILL)
             .precision(Precision.INEXACT)
             .allowHardware(false)

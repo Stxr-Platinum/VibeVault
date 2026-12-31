@@ -75,7 +75,7 @@ class AuthViewModel @Inject constructor(
 
                         // Trigger sync immediately for this newly linked Spotify account
                         try {
-                            musicRepository.onSpotifyAccountLinked(accountId)
+                            musicRepository.backgroundSyncSpotifyPlaylists()
                         } catch (e: Exception) {
                             Log.e("SpotifyAuth", "Background sync failed after cookie auth", e)
                         }

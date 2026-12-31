@@ -140,7 +140,10 @@ enum class AudioQuality {
 
 val AudioOffload = booleanPreferencesKey("enableOffload")
 
-// JioSaavn streaming
+// Sources
+val SpotifySourceKey = booleanPreferencesKey("spotifySource")
+val SourceOrderKey = stringPreferencesKey("sourceOrder")
+val AddonSourcesKey = stringPreferencesKey("addonSources")
 val EnableSaavnStreamingKey = booleanPreferencesKey("enableSaavnStreaming")
 val SaavnAudioQualityKey    = stringPreferencesKey("saavnAudioQuality")
 
@@ -230,6 +233,7 @@ val MaxSongCacheSizeKey = intPreferencesKey("maxSongCacheSize")
 
 // SponsorBlock keys
 val EnableSponsorBlockKey = booleanPreferencesKey("enableSponsorBlock")
+const val EnableSponsorBlockDefault = true
 val SponsorBlockSkipNonMusicKey = booleanPreferencesKey("sponsorBlockSkipNonMusic")
 val SponsorBlockSkipSponsorKey = booleanPreferencesKey("sponsorBlockSkipSponsor")
 val SponsorBlockSkipSelfPromoKey = booleanPreferencesKey("sponsorBlockSkipSelfPromo")

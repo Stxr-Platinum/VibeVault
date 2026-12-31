@@ -4,6 +4,10 @@ import android.os.Build
 import android.view.View
 import android.view.WindowManager
 import androidx.annotation.RequiresApi
+import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -22,13 +26,16 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SheetState
 import androidx.compose.material3.Surface
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -38,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
@@ -49,6 +57,7 @@ import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.vibevault.app.ui.immersive.Immersive
 import com.vibevault.app.ui.theme.VibeVaultColorScheme
+import com.vibevault.app.ui.theme.rememberReduceMotion
 import java.util.function.Consumer
 
 val FloatingFrostedShape: Shape = RoundedCornerShape(28.dp)
@@ -77,7 +86,14 @@ fun FloatingFrostedSurface(
         contentColor = Color.White,
         border = BorderStroke(1.dp, Immersive.GlassEdge),
     ) {
-        // The card is dark in every theme, so a light scheme would put dark text on it.
+        FrostedContent(content)
+    }
+}
+
+/** White text and dark-theme colours: the cards are dark in every theme, so a light scheme would put dark text on them. */
+@Composable
+internal fun FrostedContent(content: @Composable () -> Unit) {
+    CompositionLocalProvider(LocalContentColor provides Color.White) {
         if (MaterialTheme.colorScheme.onSurface.luminance() < 0.5f) {
             MaterialTheme(colorScheme = VibeVaultColorScheme, content = content)
         } else {
@@ -137,6 +153,15 @@ fun FloatingFrostedDialog(
     properties: DialogProperties = DialogProperties(),
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    val reduceMotion = rememberReduceMotion()
+    var shown by remember { mutableStateOf(reduceMotion) }
+    LaunchedEffect(Unit) { shown = true }
+    val fade by animateFloatAsState(if (shown) 1f else 0f, tween(280), label = "dialogFade")
+    val grow by animateFloatAsState(
+        if (shown) 1f else 0.9f,
+        spring(dampingRatio = 0.8f, stiffness = Spring.StiffnessMediumLow),
+        label = "dialogGrow",
+    )
     // A full-size window receives the keyboard insets, which a wrap-content dialog window does not.
     Dialog(
         onDismissRequest = onDismissRequest,
@@ -167,6 +192,11 @@ fun FloatingFrostedDialog(
                             Modifier
                         },
                     )
+                    .graphicsLayer {
+                        alpha = fade
+                        scaleX = grow
+                        scaleY = grow
+                    }
                     .then(modifier),
             ) {
                 Column(content = content)

@@ -1,16 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<vector xmlns:android="http://schemas.android.com/apk/res/android"
-    android:width="108dp"
-    android:height="108dp"
-    android:viewportWidth="108"
-    android:viewportHeight="108"
-    android:tint="#53E076">
-    <group android:scaleX="0.5"
-        android:scaleY="0.5"
-        android:translateX="27"
-        android:translateY="27">
-        <path
-            android:fillColor="#53E076"
-            android:pathData="M12,3v10.55c-0.59,-0.34 -1.27,-0.55 -2,-0.55C7.79,13 6,14.79 6,17s1.79,4 4,4s4,-1.79 4,-4V7h4V3H12z"/>
-    </group>
+<!-- Generated from logo-kit/svg/vibevault-symbol.svg (exact master). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt"
+    android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <path android:pathData="M 66.397 70.65 A 2.896 2.896 0 0 0 69.292 73.545 C 73.937 73.545 78.974 68.508 78.974 62.626 C 78.974 56.202 73.76 55.036 73.486 52.184 A 19.575 19.575 0 0 0 34.514 52.184 C 34.24 55.036 29.026 56.202 29.026 62.626 C 29.026 68.508 34.063 73.545 38.708 73.545 A 2.896 2.896 0 0 0 41.603 70.65 L 41.603 62.838 C 41.603 60.093 43.157 58.223 44.725 58.223 A 1.855 1.855 0 0 1 46.58 60.078 L 46.58 63.426 A 1.855 1.855 0 0 0 50.29 63.426 L 50.29 54.528 A 1.855 1.855 0 0 1 54 54.528 L 54 67.468 A 1.855 1.855 0 0 0 57.71 67.468 L 57.71 58.6 A 1.855 1.855 0 0 1 61.42 58.6 L 61.42 61.782 C 61.42 62.928 62.536 63.833 63.23 63.833 C 65.22 63.833 66.487 61.269 66.487 58.856 L 66.487 56.941 A 2.307 2.307 0 0 1 71.102 56.941 L 71.102 68.749" android:strokeWidth="1.961" android:strokeLineCap="round" android:strokeLineJoin="round">
+      <aapt:attr name="android:strokeColor"><gradient android:type="linear" android:startX="35.938" android:startY="42.587" android:endX="68.147" android:endY="78.562" android:startColor="#FF2BB9F6" android:endColor="#FF8C40E9"/></aapt:attr>
+    </path>
+    <path android:pathData="M 36.898 68.749 L 36.898 57.016 A 2.353 2.353 0 0 1 41.288 55.84" android:strokeWidth="1.961" android:strokeLineCap="round" android:strokeLineJoin="round">
+      <aapt:attr name="android:strokeColor"><gradient android:type="linear" android:startX="35.938" android:startY="42.587" android:endX="68.147" android:endY="78.562" android:startColor="#FF2BB9F6" android:endColor="#FF8C40E9"/></aapt:attr>
+    </path>
+    <path android:pathData="M 42.137 55.35 A 3.333 3.333 0 0 1 42.462 56.123 L 40.623 57.586 L 40.623 57.016 A 1.372 1.372 0 0 0 40.439 56.33 Z">
+      <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="35.938" android:startY="42.587" android:endX="68.147" android:endY="78.562" android:startColor="#FF2BB9F6" android:endColor="#FF8C40E9"/></aapt:attr>
+    </path>
+    <path android:pathData="M 65.416 70.65 L 65.416 65.973 L 67.377 64.549 L 67.377 70.65 Z">
+      <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="35.938" android:startY="42.587" android:endX="68.147" android:endY="78.562" android:startColor="#FF2BB9F6" android:endColor="#FF8C40E9"/></aapt:attr>
+    </path>
 </vector>

@@ -39,9 +39,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.TopAppBarScrollBehavior
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -80,6 +77,7 @@ import com.vibevault.app.data.listentogether.LogEntry
 import com.vibevault.app.data.listentogether.LogLevel
 import com.vibevault.app.data.listentogether.RoomRole
 import com.vibevault.app.ui.components.DefaultDialog
+import com.vibevault.app.ui.components.FrostedTopBarScaffold
 import com.vibevault.app.ui.components.IconButton
 import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.components.Material3SettingsGroup
@@ -94,7 +92,6 @@ import kotlinx.coroutines.flow.collectLatest
 @Composable
 fun ListenTogetherSettings(
     navController: NavController,
-    scrollBehavior: TopAppBarScrollBehavior,
     viewModel: ListenTogetherViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -333,30 +330,15 @@ fun ListenTogetherSettings(
         )
     }
 
-    Scaffold(
-        modifier = Modifier.fillMaxSize(),
-        topBar = {
-            TopAppBar(
-                title = { Text(stringResource(R.string.listen_together)) },
-                navigationIcon = {
-                    IconButton(
-                        onClick = navController::navigateUp,
-                        onLongClick = navController::backToMain,
-                    ) {
-                        Icon(
-                            painterResource(R.drawable.arrow_back),
-                            contentDescription = null,
-                        )
-                    }
-                }
-            )
-        }
+    FrostedTopBarScaffold(
+        title = stringResource(R.string.listen_together),
+        onBack = { navController.navigateUp() },
+        onBackLongClick = { navController.backToMain() },
     ) { innerPadding ->
         Column(
             Modifier
-                .padding(top = innerPadding.calculateTopPadding())
                 .verticalScroll(rememberScrollState())
-                .padding(start = 16.dp, end = 16.dp, bottom = LocalBottomBarPadding.current + 16.dp)
+                .padding(top = innerPadding.calculateTopPadding(), start = 16.dp, end = 16.dp, bottom = LocalBottomBarPadding.current + 16.dp)
         ) {
             // Settings section
             val selectedServer = remember(serverUrl) { ListenTogetherServers.findByUrl(serverUrl) }

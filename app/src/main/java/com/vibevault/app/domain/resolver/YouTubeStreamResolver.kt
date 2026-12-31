@@ -36,7 +36,6 @@ class YouTubeStreamResolver @Inject constructor(
             playlistId = null,
             audioQuality = AudioQuality.HIGH,
             connectivityManager = connectivityManager,
-            context = null // context=null bypasses JioSaavn intercept inside YTPlayerUtils to guarantee Tier 1 path
         )
 
         val playbackData = result.getOrNull() ?: return null

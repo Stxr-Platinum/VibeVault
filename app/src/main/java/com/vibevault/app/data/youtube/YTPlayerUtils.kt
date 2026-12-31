@@ -18,10 +18,8 @@ import com.music.jiosaavn.cache.SaavnCache
 import com.music.jiosaavn.matcher.SaavnMatcher
 import com.music.jiosaavn.models.SaavnSong
 import com.vibevault.app.constants.AudioQuality
-import com.vibevault.app.constants.EnableSaavnStreamingKey
 import com.vibevault.app.constants.SaavnAudioQuality
 import com.vibevault.app.constants.SaavnAudioQualityKey
-import com.vibevault.app.player.media.raceFirstSuccess
 import com.vibevault.app.player.media.runCatchingCancellable
 import com.vibevault.app.utils.BotDetectionMitigator
 import com.vibevault.app.utils.PlaybackLogLevel
@@ -87,8 +85,7 @@ object YTPlayerUtils {
     private const val TAG = "YTPlayerUtils"
     private const val CLIENT_FAILURE_COOLDOWN_MS = 3L * 60_000L
     private const val TRACK_CLIENT_EXCLUDE_MS = 10L * 60_000L
-    private const val SAAVN_RACE_BUDGET_MS = 1_600L
-    private const val SAAVN_DIRECT_BUDGET_MS = 3_500L
+    private const val SAAVN_BUDGET_MS = 3_500L
     private const val CLIENT_TIMEOUT_MS = 4_500L
     private const val NEWPIPE_TIMEOUT_MS = 3_500L
     private const val PRIVATE_TRACK = "MUSIC_VIDEO_TYPE_PRIVATELY_OWNED_TRACK"
@@ -108,9 +105,12 @@ object YTPlayerUtils {
 
     private class LastStream(val client: String, val url: String)
 
-    fun rememberStream(trackId: String, data: PlaybackData) {
-        lastStreamForTrack[trackId] = LastStream(data.streamClient, data.streamUrl)
+    fun rememberStream(trackId: String, client: String, url: String) {
+        lastStreamForTrack[trackId] = LastStream(client, url)
     }
+
+    /** Whether [url] has already failed for this track. */
+    fun hasFailed(trackId: String, url: String): Boolean = failedStreamUrls[trackId]?.contains(url) == true
 
     private fun isUsableHintTitle(title: String?): Boolean =
         !title.isNullOrBlank() &&
@@ -168,38 +168,12 @@ object YTPlayerUtils {
         playlistId: String? = null,
         audioQuality: AudioQuality,
         connectivityManager: ConnectivityManager,
-        context: android.content.Context? = null,
         contentHints: ContentHints = ContentHints(),
-        hintTitle: String? = null,
-        hintArtist: String? = null,
-        hintDurationSec: Int? = null,
     ): Result<PlaybackData> {
-        val saavnContext = context?.takeIf { it.dataStore.getAsync(EnableSaavnStreamingKey, true) }
-        if (saavnContext != null) {
-            resolveSaavnFromCacheOnly(videoId, saavnContext, hintDurationSec)?.let {
-                rememberStream(videoId, it)
-                return Result.success(it)
-            }
-        }
-
         suspend fun fromYouTube() =
             resolvePlaybackData(videoId, playlistId, audioQuality, connectivityManager, contentHints)
 
-        var result = if (saavnContext != null && isUsableHintTitle(hintTitle)) {
-            runCatchingCancellable {
-                raceFirstSuccess<PlaybackData>(
-                    {
-                        withTimeoutOrNull(SAAVN_RACE_BUDGET_MS) {
-                            resolveSaavnFast(videoId, saavnContext, hintTitle.orEmpty(), hintArtist, hintDurationSec, strict = false)
-                        } ?: throw IOException("No JioSaavn match")
-                    },
-                    { fromYouTube().getOrThrow() },
-                )
-            }
-        } else {
-            fromYouTube()
-        }
-
+        var result = fromYouTube()
         if (result.isFailure && YouTube.cookie == null) {
             Timber.tag(TAG).w("Playback failed for guest. Rotating session and retrying...")
             PlaybackLogManager.log(PlaybackLogLevel.BOT, "Playback failed for guest", "Triggering bot detection mitigation")
@@ -208,39 +182,26 @@ object YTPlayerUtils {
         }
 
         return result.onSuccess {
-            rememberStream(videoId, it)
+            rememberStream(videoId, it.streamClient, it.streamUrl)
             BotDetectionMitigator.notifyPlaybackSuccess()
         }
     }
 
-    /** JioSaavn lookup straight from track metadata, without a YouTube id. Null unless the match is certain. */
-    suspend fun resolveSaavnDirect(
+    /** JioSaavn's version of a track, or null without a match. [strict] wants artist and length to agree as well. */
+    suspend fun resolveSaavn(
         trackId: String,
         context: android.content.Context,
         title: String,
         artist: String,
         durationSec: Int?,
+        strict: Boolean,
         quality: SaavnAudioQuality? = null,
     ): PlaybackData? {
-        if (durationSec == null || !isUsableHintTitle(title)) return null
-        if (!context.dataStore.getAsync(EnableSaavnStreamingKey, true)) return null
-        return withTimeoutOrNull(SAAVN_DIRECT_BUDGET_MS) {
-            resolveSaavnFast(trackId, context, title, artist, durationSec, strict = true, quality)
+        val searchable = isUsableHintTitle(title) && (!strict || durationSec != null)
+        if (!searchable && SaavnCache.getMatchedSong(trackId) == null) return null
+        return withTimeoutOrNull(SAAVN_BUDGET_MS) {
+            resolveSaavnFast(trackId, context, title, artist, durationSec, strict, quality)
         }
-    }
-
-    private suspend fun resolveSaavnFromCacheOnly(
-        videoId: String,
-        context: android.content.Context,
-        hintDurationSec: Int?,
-    ): PlaybackData? {
-        val bestSong = SaavnCache.getMatchedSong(videoId) ?: return null
-        val quality = saavnQuality(context)
-        val url = SaavnCache.getStreamUrl(bestSong.id, quality.toApiValue())
-            ?: SaavnService.selectBestUrl(bestSong.downloadUrl, quality.toApiValue())
-            ?: return null
-        if (failedStreamUrls[videoId]?.contains(url) == true) return null
-        return buildSaavnPlaybackData(bestSong, url, quality, hintDurationSec)
     }
 
     private suspend fun saavnQuality(context: android.content.Context): SaavnAudioQuality {
@@ -325,7 +286,7 @@ object YTPlayerUtils {
         val url = SaavnCache.getStreamUrl(bestSong.id, quality.toApiValue())
             ?: SaavnService.selectBestUrl(bestSong.downloadUrl, quality.toApiValue())
             ?: SaavnService.getBestStreamUrl(bestSong.id, quality.toApiValue())
-        if (url.isNullOrBlank() || failedStreamUrls[trackId]?.contains(url) == true) return null
+        if (url.isNullOrBlank() || hasFailed(trackId, url)) return null
         return buildSaavnPlaybackData(bestSong, url, quality, durationSec)
     }
 

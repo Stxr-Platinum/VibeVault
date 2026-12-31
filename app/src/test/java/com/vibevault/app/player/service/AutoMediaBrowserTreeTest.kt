@@ -286,7 +286,6 @@ class FakeMusicRepository : MusicRepository {
     override suspend fun addTrackToPlaylist(playlistId: String, trackId: String) {}
     override suspend fun isTrackInPlaylist(playlistId: String, trackId: String): Boolean = false
     override suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String) {}
-    override fun clearSpotifyCache() {}
     override fun getSpotifyRecentlyPlayed(): Flow<List<Track>> = flowOf(emptyList())
     override fun getFeaturedPlaylists(): Flow<List<Playlist>> = flowOf(if (returnEmpty) emptyList() else samplePlaylists)
     override fun getNewReleases(): Flow<List<Track>> = flowOf(emptyList())
@@ -294,12 +293,10 @@ class FakeMusicRepository : MusicRepository {
     override fun getUserSpotifyPlaylists(): Flow<List<Playlist>> = flowOf(if (returnEmpty) emptyList() else samplePlaylists)
     override suspend fun getSpotifyPlaylistTracks(playlistId: String): List<Track> = sampleTracks
     override suspend fun backgroundSyncSpotifyPlaylists() {}
-    override suspend fun backgroundSyncSpotifyPlaylistTracks(playlistId: String): Result<Unit> = Result.success(Unit)
-    override suspend fun forceRefreshSpotifyPlaylist(playlistId: String): Result<Pair<Playlist?, List<Track>>> = Result.success(null to emptyList())
+    override suspend fun forceRefreshSpotifyPlaylist(playlistId: String): Boolean = true
     override fun getBrowseCategories(): Flow<List<Category>> = flowOf(emptyList())
     override suspend fun searchSpotifyAll(query: String): Result<SpotifySearchResult> = Result.success(SpotifySearchResult(emptyList(), emptyList(), emptyList()))
     override fun getGlobalTop50(): Flow<List<Track>> = flowOf(emptyList())
     override suspend fun getAlbumDetails(albumId: String): Result<AlbumDetails> = Result.failure(Exception())
-    override suspend fun cacheSpotifyPlaylist(playlistId: String, title: String, coverUrl: String?, tracks: List<Track>) {}
     override suspend fun resolveTrackLinks(trackId: String): Result<Track> = Result.failure(Exception())
 }

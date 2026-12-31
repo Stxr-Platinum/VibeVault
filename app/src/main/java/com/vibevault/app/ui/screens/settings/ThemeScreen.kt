@@ -38,7 +38,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Android
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Palette
@@ -51,12 +50,8 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
-import androidx.compose.material3.TopAppBar
-import androidx.compose.material3.Scaffold
-import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.ripple
@@ -88,6 +83,7 @@ import com.vibevault.app.constants.DynamicBackgroundKey
 import com.vibevault.app.constants.PureBlackKey
 import com.vibevault.app.constants.PureBlackMiniPlayerKey
 import com.vibevault.app.constants.SelectedThemeColorKey
+import com.vibevault.app.ui.components.FrostedTopBarScaffold
 import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.theme.DefaultThemeColor
 import com.vibevault.app.ui.theme.VibeVaultColorScheme
@@ -155,26 +151,10 @@ fun ThemeScreen(
         onSelectedThemeColorChange(color.toArgb())
     }
 
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("") },
-                navigationIcon = {
-                    IconButton(onClick = { navController.navigateUp() }) {
-                        Icon(
-                            imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                            contentDescription = "Back"
-                        )
-                    }
-                },
-                colors = TopAppBarDefaults.topAppBarColors(
-                    containerColor = if (dynamicBackground) Color.Black.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surface,
-                    titleContentColor = if (dynamicBackground) Color.White else MaterialTheme.colorScheme.onSurface,
-                    navigationIconContentColor = if (dynamicBackground) Color.White else MaterialTheme.colorScheme.onSurface
-                )
-            )
-        },
-        containerColor = Color.Transparent
+    FrostedTopBarScaffold(
+        title = "",
+        onBack = { navController.navigateUp() },
+        containerColor = Color.Transparent,
     ) { innerPadding ->
         if (isLandscape) {
             LandscapeThemeLayout(
@@ -219,9 +199,8 @@ fun PortraitThemeLayout(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .padding(top = innerPadding.calculateTopPadding())
             .verticalScroll(rememberScrollState())
-            .padding(bottom = LocalBottomBarPadding.current + 16.dp),
+            .padding(top = innerPadding.calculateTopPadding(), bottom = LocalBottomBarPadding.current + 16.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         Spacer(modifier = Modifier.height(32.dp))

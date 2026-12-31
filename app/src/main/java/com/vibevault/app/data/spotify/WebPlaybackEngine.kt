@@ -82,6 +82,10 @@ class WebPlaybackEngine(
     private var watching: Job? = null
     private var playJob: Job? = null
     private var startTimeout: Job? = null
+    private var startCheck: Job? = null
+    /** The page was already loaded again for this start: a second time would not help either. */
+    private var reloadedForStart = false
+    private var startedAt = 0L
 
     /** The page has reported the active track since the last play command. */
     private var confirmed = false
@@ -131,6 +135,8 @@ class WebPlaybackEngine(
 
     private fun start(track: Track, positionMs: Long) {
         lostCommands = 0
+        reloadedForStart = false
+        startedAt = clock()
         setPending(track, positionMs)
         _state.value = WebEngineState(
             track, playWhenReady = true, isLoading = true, positionMs = positionMs, positionAt = now(), durationMs = track.durationMs,
@@ -142,6 +148,7 @@ class WebPlaybackEngine(
 
     private fun setPending(track: Track, positionMs: Long) {
         playJob?.cancel()
+        startCheck?.cancel()
         pendingWebTrack = track
         pendingPositionMs = positionMs
         confirmed = false
@@ -161,8 +168,49 @@ class WebPlaybackEngine(
             val sent = guard.command { web.playTrack(track.id, position, sentOrder) }
             if (sent || _state.value.track?.id != track.id || pendingWebTrack != null) return@launch
             // The page went away under the command: it is sent again when the next one is ready.
-            if (web.isReady.value) fail(START_FAILED) else { setPending(track, position); warmUp() }
+            if (!web.isReady.value) { setPending(track, position); warmUp() }
+            else if (!reloadForStart(track, position)) fail(START_FAILED)
         }
+        startCheck = scope.launch { checkStart(track, position) }
+    }
+
+    /**
+     * Spotify can acknowledge a play that never reaches the player, and a page long in the
+     * background can be frozen. The song would stay at 0:00 until [START_TIMEOUT_MS], so a play
+     * the page has not taken after [PLAY_CHECK_MS] is sent once more, then the page is loaded again.
+     */
+    private suspend fun checkStart(track: Track, position: Long) {
+        fun waiting() = !confirmed && pendingWebTrack == null && _state.value.run { this.track?.id == track.id && playWhenReady }
+        delay(PLAY_CHECK_MS)
+        if (!waiting()) return
+        if (pageTookPlay()) {
+            // It has the song and is fetching the sound: a slow network needs time, not a new page.
+            delay(SOUND_WAIT_MS)
+        } else if (web.isAlive() || web.isAlive()) {
+            // Still unanswered, the first one may yet arrive: it is not sent twice.
+            if (waiting() && playJob?.isActive != true) {
+                Logbook.log("play not taken by the page: sent again")
+                playJob = scope.launch { guard.command { web.playTrack(track.id, position, sentOrder) } }
+            }
+            delay(PLAY_CHECK_MS)
+            if (waiting() && pageTookPlay()) delay(SOUND_WAIT_MS)
+        }
+        if (waiting()) reloadForStart(track, position)
+    }
+
+    private fun pageTookPlay(): Boolean {
+        val page = web.playbackState.value ?: return false
+        return !page.isPaused && page.uri != null && (page.uri == activeUri || page.uri != uriBeforePlay)
+    }
+
+    /** False when the page was already loaded again for this start. */
+    private fun reloadForStart(track: Track, position: Long): Boolean {
+        if (reloadedForStart) return false
+        reloadedForStart = true
+        Logbook.log("the song did not start: page loaded again")
+        setPending(track, position)
+        web.reload()
+        return true
     }
 
     private fun upcoming(): List<Track> {
@@ -175,6 +223,7 @@ class WebPlaybackEngine(
         if (s.track == null) return
         _state.value = s.copy(playWhenReady = false, isLoading = false, positionMs = s.position(now()), positionAt = now())
         startTimeout?.cancel()
+        startCheck?.cancel()
         if (pendingWebTrack == null) command { web.pause() }
     }
 
@@ -183,9 +232,10 @@ class WebPlaybackEngine(
         val track = s.track ?: return
         if (s.error != null) return retry()
         if (s.playWhenReady) return
-        if (pendingWebTrack != null || !web.isReady.value) return start(track, s.position(now()))
+        if (pendingWebTrack != null || !confirmed || !web.isReady.value) return start(track, s.position(now()))
         _state.value = s.copy(playWhenReady = true, positionAt = now())
-        scope.launch { if (!guard.command { web.resume() } && _state.value.track?.id == track.id) start(track, s.positionMs) }
+        // A frozen page is found by the short ping, not by the command's long timeout.
+        scope.launch { if (!guard.command { web.isAlive() && web.resume() } && _state.value.track?.id == track.id) start(track, s.positionMs) }
     }
 
     fun seekTo(positionMs: Long) {
@@ -226,6 +276,7 @@ class WebPlaybackEngine(
         if (!isActive) return
         playJob?.cancel()
         startTimeout?.cancel()
+        startCheck?.cancel()
         pendingWebTrack = null
         activeUri = null
         _state.value = WebEngineState()
@@ -362,7 +413,13 @@ class WebPlaybackEngine(
         // was made elsewhere (a call, headphones, another device).
         val intent = if (confirmed && guard.acceptsRemoteChange()) !page.isPaused else s.playWhenReady
         val sounding = !page.isPaused && !page.isBuffering
-        if (sounding) { confirmed = true; lostCommands = 0; startTimeout?.cancel() }
+        if (sounding) {
+            if (!confirmed) Logbook.log("song heard ${clock() - startedAt} ms after it was asked for")
+            confirmed = true
+            lostCommands = 0
+            startTimeout?.cancel()
+            startCheck?.cancel()
+        }
         _state.value = s.copy(
             track = track,
             playWhenReady = intent,
@@ -408,6 +465,8 @@ class WebPlaybackEngine(
 
     companion object {
         const val START_TIMEOUT_MS = 45_000L
+        const val PLAY_CHECK_MS = 4_000L
+        private const val SOUND_WAIT_MS = 15_000L
         const val START_FAILED = "Spotify did not start playing. Check your connection and try again."
         const val LOGIN_NEEDED = "Log in to Spotify to play this song."
         private const val MAX_ORDER = 20

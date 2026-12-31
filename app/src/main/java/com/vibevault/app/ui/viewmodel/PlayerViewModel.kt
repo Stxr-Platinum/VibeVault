@@ -70,14 +70,25 @@ class PlayerViewModel @Inject constructor(
     private val trackDownloader: com.vibevault.app.player.media.TrackDownloader,
     private val webEngine: com.vibevault.app.data.spotify.WebPlaybackEngine,
     private val spotifyRuntime: com.vibevault.app.data.spotify.MyspotiRuntime,
+    private val sources: com.vibevault.app.data.sources.SourceRegistry,
 ) : ViewModel() {
 
     // ── Spotify web player ──────────────────────────────────
     val isSpotifyConnected: StateFlow<Boolean> = sessionManager.isSpotifyConnected
     val webState: StateFlow<com.vibevault.app.data.spotify.WebEngineState> = webEngine.state
 
+    /** A Spotify song was asked for and is not heard yet; a start too short to notice is left out. */
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    val isStarting: StateFlow<Boolean> = webEngine.state
+        .map { it.isLoading }
+        .distinctUntilChanged()
+        .mapLatest { loading -> if (loading) delay(300); loading }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), false)
+
     /** Ask for it only while Spotify is connected. */
     val webHost: com.vibevault.app.data.spotify.WebPlayerHost get() = spotifyRuntime.host
+
+    suspend fun canvasUrl(track: Track): String? = musicRepository.getCanvasUrl(track)
 
     fun retrySpotify() = webEngine.retry()
 
@@ -880,11 +891,14 @@ class PlayerViewModel @Inject constructor(
                 val isYouTubeId = trackId.length == 11 && !trackId.contains(" ") && !trackId.contains("?") && !trackId.contains("=")
                 val isSpotifyId = trackId.length == 22 && trackId.all { it.isLetterOrDigit() }
                 // The web player needs only the id; the title follows.
-                val onSpotify = isSpotifyId && isSpotifyConnected.value
+                val onSpotify = isSpotifyId && sources.spotifyPlays.value
+                // Switched off as a source, Spotify still knows its songs.
+                val knownToSpotify = isSpotifyId && isSpotifyConnected.value
 
                 if (selectedTrack == null && !isYouTubeId && !onSpotify) {
                     selectedTrack = try {
-                        musicRepository.searchTracks(trackId).firstOrNull()?.firstOrNull()
+                        if (knownToSpotify) musicRepository.resolveTrackLinks(trackId).getOrNull()
+                        else musicRepository.searchTracks(trackId).firstOrNull()?.firstOrNull()
                     } catch (e: Exception) {
                         null
                     }
@@ -942,7 +956,7 @@ class PlayerViewModel @Inject constructor(
                 if (needsMetadataFetch) {
                     launch(Dispatchers.IO) {
                         try {
-                            val onlineResult = if (isYouTubeId || onSpotify) {
+                            val onlineResult = if (isYouTubeId || knownToSpotify) {
                                 musicRepository.resolveTrackLinks(trackId).getOrNull()
                             } else if (isSpotifyId) {
                                 // searchOnline is iTunes, which can only return an unrelated song for a Spotify ID
@@ -984,13 +998,6 @@ class PlayerViewModel @Inject constructor(
 
     fun loadQueue(tracks: List<Track>, startIndex: Int = 0) {
         queueManager.setQueue(tracks, startIndex)
-    }
-
-    fun playTrackFromQueue(track: Track) {
-        val index = queueManager.queueState.value.indexOfFirst { it.id == track.id }
-        if (index >= 0) {
-            playTrackAtIndex(index)
-        }
     }
 
     fun playTrackAtIndex(index: Int) {

@@ -243,7 +243,6 @@ class HomeViewModel @Inject constructor(
         _searchResults.value = null
 
         viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
-            runCatching { musicRepository.onSpotifyDisconnected() }
             if (!currentToken.isNullOrBlank()) {
                 try {
                     com.music.spotify.SpotifyAuth.revokeAccessToken(currentToken)
@@ -523,7 +522,7 @@ class HomeViewModel @Inject constructor(
 
     fun addTrackToPlaylist(playlistId: String, track: Track) {
         viewModelScope.launch {
-            musicRepository.addTrackToPlaylist(playlistId, track.id)
+            musicRepository.addTracksToPlaylist(playlistId, listOf(track))
         }
     }
 }

@@ -50,6 +50,7 @@ import com.vibevault.app.constants.PauseOnMute
 import com.vibevault.app.constants.ResumeOnBluetoothConnectKey
 import com.vibevault.app.constants.SkipSilenceKey
 import com.vibevault.app.constants.StopMusicOnTaskClearKey
+import com.vibevault.app.constants.EnableSponsorBlockDefault
 import com.vibevault.app.constants.EnableSponsorBlockKey
 import com.vibevault.app.constants.SponsorBlockSkipNonMusicKey
 import com.vibevault.app.constants.SponsorBlockSkipSponsorKey
@@ -104,6 +105,9 @@ class PlaybackService : MediaLibraryService() {
 
     @Inject
     lateinit var sessionManager: com.vibevault.app.core.session.SessionManager
+
+    @Inject
+    lateinit var sources: com.vibevault.app.data.sources.SourceRegistry
 
     @Inject
     lateinit var playerAudioAttributes: AudioAttributes
@@ -905,7 +909,7 @@ class PlaybackService : MediaLibraryService() {
         serviceScope.launch(main) { webEngine.handBack.collect { loadQueueInExo(play = true, positionMs = 0L) } }
         serviceScope.launch(main) {
             var wasConnected = false
-            sessionManager.isSpotifyConnected.collect { connected ->
+            sources.spotifyPlays.collect { connected ->
                 val track = queueManager.currentTrack.value
                 if (connected) {
                     webEngine.warmUp()
@@ -1268,7 +1272,7 @@ class PlaybackService : MediaLibraryService() {
                 queueManager.currentTrack,
                 dataStore.data.map { prefs ->
                     SponsorBlockConfig(
-                        enabled = prefs[EnableSponsorBlockKey] ?: false,
+                        enabled = prefs[EnableSponsorBlockKey] ?: EnableSponsorBlockDefault,
                         serverUrl = prefs[SponsorBlockServerUrlKey] ?: "https://sponsor.ajay.app",
                         skipNonMusic = prefs[SponsorBlockSkipNonMusicKey] ?: true,
                         skipSponsor = prefs[SponsorBlockSkipSponsorKey] ?: true,
@@ -2051,6 +2055,15 @@ class PlaybackService : MediaLibraryService() {
         val positionMs = player.currentPosition.coerceAtLeast(0L)
         streamResolver.choose(mediaId)
         reloadPlaylist(mediaId, index, positionMs)
+    }
+
+    /** The source called [sourceId] was switched off: a loaded song it serves opens again from another one. */
+    fun leaveSource(sourceId: String) {
+        val loaded = listOf(player.currentMediaItemIndex, player.nextMediaItemIndex)
+            .filter { it in 0 until player.mediaItemCount }
+        if (loaded.any { streamResolver.isFrom(player.getMediaItemAt(it).mediaId, sourceId) }) {
+            changeSource { invalidateCacheForTrack(it) }
+        }
     }
 
     private fun reloadPlaylist(mediaId: String, index: Int, positionMs: Long) {

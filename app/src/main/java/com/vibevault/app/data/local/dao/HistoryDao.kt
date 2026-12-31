@@ -12,6 +12,9 @@ interface HistoryDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertHistory(item: HistoryEntity)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertHistory(items: List<HistoryEntity>)
+
     @Query("SELECT * FROM listening_history WHERE trackId = :trackId LIMIT 1")
     suspend fun getHistoryForTrack(trackId: String): HistoryEntity?
 

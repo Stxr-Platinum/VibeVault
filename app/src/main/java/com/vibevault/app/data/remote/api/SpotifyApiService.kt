@@ -22,6 +22,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.builtins.ListSerializer
+import kotlinx.serialization.builtins.serializer
 import javax.inject.Inject
 
 /** Spotify's own catalogue and account data. Every call fails at once while Spotify is not connected. */
@@ -74,6 +75,13 @@ class SpotifyApiService @Inject constructor(
             metadata.resolve("track:$trackId", SpotifyTrack.serializer(), 30 * DAY) { Spotify.track(trackId).getOrThrow() }
         }
     }.map { it.toDto() }
+
+    /** Empty when the song has no Canvas, which is worth remembering too. */
+    suspend fun getCanvas(trackId: String): Result<String> = call {
+        runCatching {
+            metadata.resolve("canvas:$trackId", String.serializer(), DAY) { Spotify.canvas(trackId).getOrThrow().orEmpty() }
+        }
+    }
 
     suspend fun artistOverview(artistId: String): Result<SpotifyArtistOverview> = call {
         runCatching {

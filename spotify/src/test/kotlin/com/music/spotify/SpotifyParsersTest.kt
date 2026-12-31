@@ -3,6 +3,7 @@ package com.music.spotify
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -27,6 +28,14 @@ class SpotifyParsersTest {
         val recent = Spotify.parseRecents(json("""{"data":{"lists":[{"items":{"items":[${row("spotify:track:t1")},${row("spotify:playlist:p")},${row("spotify:track:t1")}]}}]}}"""))
         assertEquals(listOf("t1"), recent.map { it.id })
         assertEquals(90_000, recent.single().durationMs)
+    }
+
+    @Test fun `a canvas is its video, and null for a picture or a song without one`() {
+        fun answer(canvas: String) = json("""{"data":{"trackUnion":{"canvas":$canvas}}}""")
+        assertEquals("https://canvaz.scdn.co/x.cnvs.mp4", Spotify.parseCanvas(answer("""{"type":"VIDEO_LOOPING","url":"https://canvaz.scdn.co/x.cnvs.mp4"}""")))
+        assertNull(Spotify.parseCanvas(answer("""{"type":"IMAGE","url":"https://canvaz.scdn.co/x.jpg"}""")))
+        assertNull(Spotify.parseCanvas(answer("null")))
+        assertThrows(Spotify.SpotifyException::class.java) { Spotify.parseCanvas(json("""{"data":null}""")) }
     }
 
     @Test fun `an answer without data is an empty list, a missing artist an error`() {

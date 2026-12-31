@@ -18,6 +18,9 @@ data class PlaylistTrackDto(
     @SerialName("cover_url") val coverUrl: String? = null,
     @SerialName("duration_ms") val durationMs: Int? = null,
     @SerialName("source") val source: String? = "stream",
+    /** Sent even when false: otherwise a song that was removed and added again stays removed in Supabase. */
+    @OptIn(kotlinx.serialization.ExperimentalSerializationApi::class)
+    @kotlinx.serialization.EncodeDefault
     @SerialName("is_deleted") val isDeleted: Boolean = false,
     @SerialName("client_timestamp") val clientTimestamp: String? = null,
     @SerialName("created_at") val createdAt: String? = null,

@@ -23,6 +23,8 @@ import com.vibevault.app.domain.model.Track
 import com.vibevault.app.domain.repository.MusicRepository
 import com.vibevault.app.extensions.toTrack
 import com.vibevault.app.ui.screens.search.SearchCache
+import com.vibevault.app.ui.screens.search.SearchHistoryManager
+import com.vibevault.app.ui.screens.search.toHistoryItem
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +43,7 @@ class OnlineSearchViewModel @Inject constructor(
     savedStateHandle: SavedStateHandle,
     private val sessionManager: SessionManager,
     private val musicRepository: MusicRepository,
+    private val searchHistory: SearchHistoryManager,
 ) : ViewModel() {
     val query = try {
         URLDecoder.decode(savedStateHandle.get<String>("query")!!, "UTF-8")
@@ -60,6 +63,8 @@ class OnlineSearchViewModel @Inject constructor(
     private suspend fun spotifySongs(): List<Track> =
         if (spotifyConnected) musicRepository.searchOnline(query).getOrNull().orEmpty().strictSpotifyOnly(true) else emptyList()
 
+    fun rememberOpened(item: YTItem) = searchHistory.add(item.toHistoryItem())
+
     init {
         viewModelScope.launch {
             filter.collect { currentFilter ->
@@ -78,6 +83,9 @@ class OnlineSearchViewModel @Inject constructor(
                             summaryPage = searchSummaryPage
                         }
                         SearchCache.saveOnlineSummary(cacheKey, searchSummaryPage)
+                        searchSummaryPage.summaries.firstOrNull()?.items?.firstOrNull()?.thumbnail?.let {
+                            searchHistory.setQueryArtwork(query, it)
+                        }
                     }.onFailure {
                         it.printStackTrace()
                     }

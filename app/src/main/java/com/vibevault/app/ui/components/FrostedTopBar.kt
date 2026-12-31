@@ -9,9 +9,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -21,12 +23,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
@@ -40,6 +43,8 @@ import androidx.compose.ui.unit.dp
 import com.vibevault.app.R
 import com.vibevault.app.constants.ReduceDynamicBlurKey
 import com.vibevault.app.utils.rememberPreference
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.hazeSource
 
 val TopBarContentHeight = 52.dp
 val TopBarContentGap = 12.dp
@@ -52,6 +57,35 @@ fun topBarHeight(): Dp =
 fun topBarContentPadding(): Dp = topBarHeight() + TopBarContentGap
 
 /**
+ * A page under the frosted top bar. [content] fills the screen and scrolls behind the bar, so it
+ * puts the padding it is given inside its scroll.
+ */
+@Composable
+fun FrostedTopBarScaffold(
+    title: String,
+    onBack: () -> Unit,
+    onBackLongClick: (() -> Unit)? = null,
+    containerColor: Color = MaterialTheme.colorScheme.background,
+    actions: @Composable () -> Unit = {},
+    content: @Composable (PaddingValues) -> Unit,
+) {
+    val hazeState = remember { HazeState() }
+    Scaffold(containerColor = containerColor, contentWindowInsets = WindowInsets(0, 0, 0, 0)) { _ ->
+        Box(Modifier.fillMaxSize()) {
+            Box(Modifier.fillMaxSize().hazeSource(hazeState).background(containerColor)) {
+                content(PaddingValues(top = topBarContentPadding()))
+            }
+            TopFadeBlur(
+                hazeState = hazeState,
+                pageColor = MaterialTheme.colorScheme.background,
+                scrimColor = MaterialTheme.colorScheme.background,
+            )
+            FrostedTopBar(title = title, scrolled = true, onBack = onBack, onBackLongClick = onBackLongClick, actions = actions)
+        }
+    }
+}
+
+/**
  * The top bar's content — title, back affordance, actions — over no backdrop of its own.
  * The glass behind it is TopFadeBlur's, drawn underneath.
  * Under "Reduce dynamic blur", it fills itself solid with MaterialTheme.colorScheme.surface.
@@ -62,6 +96,7 @@ fun FrostedTopBar(
     scrolled: Boolean,
     modifier: Modifier = Modifier,
     onBack: (() -> Unit)? = null,
+    onBackLongClick: (() -> Unit)? = null,
     refreshing: Boolean = false,
     pullFraction: () -> Float = { 0f },
     actions: @Composable () -> Unit = {},
@@ -129,17 +164,20 @@ fun FrostedTopBar(
             )
 
             if (onBack != null) {
-                IconButton(
-                    onClick = onBack,
-                    modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .padding(start = 4.dp),
-                ) {
+                val backModifier = Modifier
+                    .align(Alignment.CenterStart)
+                    .padding(start = 4.dp)
+                val backIcon = @Composable {
                     Icon(
                         imageVector = Icons.AutoMirrored.Rounded.ArrowBack,
                         contentDescription = stringResource(R.string.back),
                         tint = MaterialTheme.colorScheme.onSurface,
                     )
+                }
+                if (onBackLongClick == null) {
+                    androidx.compose.material3.IconButton(onClick = onBack, modifier = backModifier, content = backIcon)
+                } else {
+                    IconButton(onClick = onBack, onLongClick = onBackLongClick, modifier = backModifier, content = backIcon)
                 }
             }
 

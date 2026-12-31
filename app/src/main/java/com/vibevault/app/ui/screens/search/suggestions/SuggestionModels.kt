@@ -5,7 +5,11 @@ data class SuggestionTrack(
     val title: String,
     val artist: String,
     val thumbnailUrl: String?,
-    val appleMusicUrl: String? = null
+    val appleMusicUrl: String? = null,
+    /** Set for a song picked from the listening history: it plays as it is, without a search for it. */
+    val id: String? = null,
+    val album: String? = null,
+    val durationMs: Long = 0
 )
 
 data class SuggestionArtist(

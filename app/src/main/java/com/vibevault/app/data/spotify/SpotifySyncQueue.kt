@@ -1,6 +1,7 @@
 package com.vibevault.app.data.spotify
 
 import com.music.spotify.Spotify
+import io.github.jan.supabase.exceptions.RestException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -24,7 +25,7 @@ internal data class SpotifyWrite(
     fun sameTarget(other: SpotifyWrite) = trackId == other.trackId && playlistId == other.playlistId
 }
 
-/** Likes and playlist changes on their way to Spotify, kept in [file] so that a closed app or a lost network drops none. */
+/** Likes and playlist changes on their way to Spotify (or to its playlists' copy in Supabase), kept in [file] so that a closed app or a lost network drops none. */
 internal class SpotifySyncQueue(private val file: File, private val send: suspend (SpotifyWrite) -> Unit) {
     private val format = Json { ignoreUnknownKeys = true }
     private val draining = Mutex()
@@ -54,7 +55,7 @@ internal class SpotifySyncQueue(private val file: File, private val send: suspen
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                val code = (e as? Spotify.SpotifyException)?.statusCode
+                val code = (e as? Spotify.SpotifyException)?.statusCode ?: (e as? RestException)?.statusCode
                 val hopeless = code == 403 || code == 404 || (code != null && write.attempts >= MAX_ATTEMPTS)
                 Logbook.log("sync ${write.kind} failed (${e.message})" + if (hopeless) ", dropped" else ", kept")
                 replace(write, if (hopeless) null else write.copy(attempts = write.attempts + 1))

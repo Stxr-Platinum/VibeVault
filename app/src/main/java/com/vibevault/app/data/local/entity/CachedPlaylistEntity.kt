@@ -15,6 +15,10 @@ data class CachedPlaylistEntity(
     val coverUrl: String? = null,
     val trackCount: Int = 0,
     val source: String = "remote",
-    val updatedAt: Long = System.currentTimeMillis()
+    val updatedAt: Long = System.currentTimeMillis(),
+    val description: String? = null,
+    val ownerId: String? = null,
+    /** Its place in the Spotify library; null for a playlist that was only opened. */
+    val libraryOrder: Int? = null
 )
 

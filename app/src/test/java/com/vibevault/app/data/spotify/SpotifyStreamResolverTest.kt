@@ -3,7 +3,6 @@ package com.vibevault.app.data.spotify
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.builtins.serializer
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.rules.TemporaryFolder
@@ -24,14 +23,6 @@ class SpotifyStreamResolverTest {
         assertEquals("a1", cache().get("a"))
         now += 2_000
         assertEquals("the old value stands in for a lost network", "a1", cache.get("a", fail = true))
-        assertEquals("a2", cache.get("a"))
-    }
-
-    @Test fun `clearing forgets memory and disk`() = runBlocking {
-        val cache = cache()
-        cache.get("a")
-        cache.clear()
-        assertTrue(folder.root.listFiles()!!.isEmpty())
         assertEquals("a2", cache.get("a"))
     }
 }

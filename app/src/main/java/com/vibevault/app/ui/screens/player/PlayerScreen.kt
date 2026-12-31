@@ -1,30 +1,24 @@
 package com.vibevault.app.ui.screens.player
 
+import android.database.ContentObserver
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
-import androidx.compose.material.icons.rounded.Close
-import androidx.compose.ui.draw.clip
-import androidx.compose.ui.zIndex
-import com.vibevault.app.ui.obsidian.backdropSource
-import com.vibevault.app.ui.obsidian.optimizedHazeEffect
-import com.vibevault.app.ui.obsidian.pressableScale
-import dev.chrisbanes.haze.HazeInputScale
-import dev.chrisbanes.haze.HazeState
-import dev.chrisbanes.haze.HazeStyle
-import dev.chrisbanes.haze.HazeTint
-import kotlin.math.PI
-import kotlin.math.sin
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsDraggedAsState
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.basicMarquee
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -35,6 +29,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeDown
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FastForward
 import androidx.compose.material.icons.rounded.FastRewind
 import androidx.compose.material.icons.rounded.Headphones
@@ -43,33 +38,27 @@ import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import android.media.AudioManager
-import android.database.ContentObserver
-import android.os.Handler
-import android.os.Looper
-import android.provider.Settings
-import androidx.compose.ui.unit.sp
-import com.vibevault.app.ui.components.BitChordThinSlider
-import com.vibevault.app.ui.components.FloatingFrostedDialog
-import com.vibevault.app.ui.icons.BitChordIcons
-import com.vibevault.app.ui.screens.player.components.BitChordLiveLyricStrip
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.onPlaced
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.graphics.CompositingStrategy
-import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -77,11 +66,30 @@ import coil.imageLoader
 import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.vibevault.app.constants.*
-import com.vibevault.app.utils.rememberPreference
-import com.vibevault.app.utils.rememberEnumPreference
+import com.vibevault.app.ui.components.BitChordThinSlider
+import com.vibevault.app.ui.components.FloatingFrostedDialog
+import com.vibevault.app.ui.components.StartingSpinner
+import com.vibevault.app.ui.icons.BitChordIcons
+import com.vibevault.app.ui.obsidian.LiquidPopupState
+import com.vibevault.app.ui.obsidian.LiquidTrigger
+import com.vibevault.app.ui.obsidian.PopupAnchor
+import com.vibevault.app.ui.obsidian.backdropSource
+import com.vibevault.app.ui.obsidian.liquidTrigger
+import com.vibevault.app.ui.obsidian.optimizedHazeEffect
+import com.vibevault.app.ui.obsidian.pressableScale
+import com.vibevault.app.ui.screens.player.components.BitChordLiveLyricStrip
 import com.vibevault.app.ui.theme.PlayerColorExtractor
-import com.vibevault.app.ui.viewmodel.PlayerViewModel
+import com.vibevault.app.ui.theme.rememberReduceMotion
 import com.vibevault.app.ui.utils.resize
+import com.vibevault.app.ui.viewmodel.PlayerViewModel
+import com.vibevault.app.utils.rememberEnumPreference
+import com.vibevault.app.utils.rememberPreference
+import dev.chrisbanes.haze.HazeInputScale
+import dev.chrisbanes.haze.HazeState
+import dev.chrisbanes.haze.HazeStyle
+import dev.chrisbanes.haze.HazeTint
+import kotlin.math.PI
+import kotlin.math.sin
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
@@ -97,6 +105,7 @@ fun PlayerScreen(
 ) {
     val currentTrack by viewModel.currentTrack.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
+    val isStarting by viewModel.isStarting.collectAsStateWithLifecycle()
     val duration by viewModel.duration.collectAsStateWithLifecycle()
     val audioFormatInfo by viewModel.audioFormatInfo.collectAsStateWithLifecycle()
     val listenTogetherRole by viewModel.listenTogetherRole.collectAsStateWithLifecycle()
@@ -149,6 +158,16 @@ fun PlayerScreen(
     )
     val isLyricsVisible by remember { derivedStateOf { showInlineLyrics || lyricsAnimProgress > 0.005f } }
     val lyricsHazeState = remember { HazeState() }
+    val popupHazeState = remember { HazeState() }
+    val topOptionsButton = remember { LiquidTrigger(PopupAnchor.TOP_END) }
+    val bottomOptionsButton = remember { LiquidTrigger(PopupAnchor.BOTTOM_CENTER) }
+    val queueButton = remember { LiquidTrigger(PopupAnchor.BOTTOM_CENTER) }
+    val optionsPopup = remember { LiquidPopupState(topOptionsButton) }
+    val queuePopup = remember { LiquidPopupState(queueButton) }
+    val openOptions = { button: LiquidTrigger ->
+        optionsPopup.trigger = button
+        showPlaylistMenu = true
+    }
 
     if (showInlineLyrics) {
         BackHandler { showInlineLyrics = false }
@@ -344,6 +363,15 @@ fun PlayerScreen(
 
     val track = currentTrack!!
 
+    val isSpotifyConnected by viewModel.isSpotifyConnected.collectAsStateWithLifecycle()
+    val canvasUrl = rememberCanvasUrl(
+        track = track,
+        enabled = animatedCoverArt && isSpotifyConnected && !rememberReduceMotion(),
+        lookup = viewModel::canvasUrl
+    )
+    var canvasVisible by remember(canvasUrl) { mutableStateOf(false) }
+    val canvasOpen by animateFloatAsState(if (canvasVisible) 1f else 0f, tween(500), label = "canvasOpen")
+
     // Shared by the artwork and the controls, which move out of the way of the lyrics as one.
     val lyricsMorph = Modifier.graphicsLayer {
         val lp = lyricsAnimProgress.coerceIn(0f, 1f)
@@ -351,8 +379,14 @@ fun PlayerScreen(
         translationY = size.height * 0.12f * lp
     }
 
+    val popupVisible = showQueueSheet || showPlaylistMenu
+    Box(Modifier.fillMaxSize()) {
     Scaffold(
-        modifier = Modifier.fillMaxSize()
+        modifier = Modifier
+            .fillMaxSize()
+            .then(if (popupVisible) Modifier.clearAndSetSemantics {} else Modifier)
+            // Only while a popup needs it: capturing the whole player costs time in every frame.
+            .then(if (popupVisible || queuePopup.mounted || optionsPopup.mounted) Modifier.backdropSource(popupHazeState) else Modifier)
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -369,20 +403,27 @@ fun PlayerScreen(
                 PlayerBackground(
                     style = playerBackground,
                     artworkUrl = track.albumImageUrl,
-                    isPlaying = isPlaying,
+                    isPlaying = isPlaying && !canvasVisible,
                     showLyrics = showInlineLyrics,
                     backdrop = { artworkZoom.progress }
                 )
             }
+            SpotifyCanvas(
+                url = canvasUrl,
+                playing = isPlaying && !showInlineLyrics,
+                shade = { canvasOpen },
+                onVisibleChange = { canvasVisible = it },
+                modifier = Modifier.graphicsLayer { alpha = 1f - lyricsAnimProgress.coerceIn(0f, 1f) }
+            )
             PlayerArtwork(
                 track = track,
                 zoom = artworkZoom,
                 slotCornerRadius = if (useMinimalisticPlayerDesign) 20.dp else 10.dp,
                 transitionStyle = trackTransitionStyle,
-                animatedCover = animatedCoverArt,
+                animatedCover = animatedCoverArt && canvasUrl == "",
                 coverVisible = !showInlineLyrics,
                 directionFrom = { previousId -> trackChangeDirection(queue.map { it.id }, previousId, currentIndex) },
-                modifier = lyricsMorph
+                modifier = lyricsMorph.graphicsLayer { alpha = 1f - canvasOpen }
             )
             Column(
                 modifier = Modifier
@@ -461,7 +502,7 @@ fun PlayerScreen(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = Color.White
                             )
-                            IconButton(onClick = { showPlaylistMenu = true }) {
+                            IconButton(onClick = { openOptions(topOptionsButton) }, modifier = Modifier.liquidTrigger(topOptionsButton)) {
                                 Icon(Icons.Default.MoreVert, "More Options", tint = Color.White)
                             }
                         }
@@ -596,10 +637,10 @@ fun PlayerScreen(
                             }
 
                             Surface(
-                                onClick = { showPlaylistMenu = true },
+                                onClick = { openOptions(topOptionsButton) },
                                 shape = RoundedCornerShape(14.dp),
                                 color = Color.White.copy(alpha = 0.12f),
-                                modifier = Modifier.size(width = 44.dp, height = 44.dp)
+                                modifier = Modifier.liquidTrigger(topOptionsButton).size(width = 44.dp, height = 44.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
                                     Icon(
@@ -614,10 +655,11 @@ fun PlayerScreen(
                     } else if (!useNewPlayerDesign) {
                         Box(
                             modifier = Modifier
+                                .liquidTrigger(topOptionsButton)
                                 .size(38.dp)
                                 .clip(CircleShape)
                                 .background(Color.White.copy(alpha = 0.15f))
-                                .clickable { showPlaylistMenu = true },
+                                .clickable { openOptions(topOptionsButton) },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
@@ -799,7 +841,8 @@ fun PlayerScreen(
                                     .size(88.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center, modifier = Modifier.fillMaxSize()) {
-                                    Icon(
+                                    if (isStarting && !isListenTogetherGuest) StartingSpinner(36.dp, Color.Black)
+                                    else Icon(
                                         painter = androidx.compose.ui.res.painterResource(
                                             if (isListenTogetherGuest) {
                                                 if (isMuted) com.vibevault.app.R.drawable.volume_off else com.vibevault.app.R.drawable.volume_up
@@ -874,9 +917,10 @@ fun PlayerScreen(
                         Surface(
                             onClick = { showQueueSheet = true },
                             shape = RoundedCornerShape(16.dp),
-                            color = if (showQueueSheet) Color.White else Color.White.copy(alpha = 0.12f),
+                            color = Color.White.copy(alpha = 0.12f),
                             modifier = Modifier
                                 .weight(1f)
+                                .liquidTrigger(queueButton)
                                 .height(48.dp)
                         ) {
                             Row(
@@ -887,14 +931,14 @@ fun PlayerScreen(
                                 Icon(
                                     Icons.Default.QueueMusic,
                                     contentDescription = "Queue",
-                                    tint = if (showQueueSheet) Color.Black else Color.White,
+                                    tint = Color.White,
                                     modifier = Modifier.size(20.dp)
                                 )
                                 Spacer(Modifier.width(8.dp))
                                 Text(
                                     "Queue",
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    color = if (showQueueSheet) Color.Black else Color.White
+                                    color = Color.White
                                 )
                             }
                         }
@@ -1016,14 +1060,15 @@ fun PlayerScreen(
                                         color = playPauseIconColor
                                     )
                                 } else {
-                                    Icon(
+                                    if (isStarting) StartingSpinner(26.dp, playPauseIconColor)
+                                    else Icon(
                                         if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                         contentDescription = "Play/Pause",
                                         modifier = Modifier.size(32.dp)
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = if (isPlaying) "Pause" else "Play",
+                                        text = if (isStarting) "Loading" else if (isPlaying) "Pause" else "Play",
                                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                                         color = playPauseIconColor
                                     )
@@ -1082,10 +1127,10 @@ fun PlayerScreen(
                             onClick = { showQueueSheet = true },
                             shape = queueShape,
                             colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = if (showQueueSheet) activeColor else bottomButtonColor,
-                                contentColor = if (showQueueSheet) Color.Black else bottomIconColor
+                                containerColor = bottomButtonColor,
+                                contentColor = bottomIconColor
                             ),
-                            modifier = Modifier.size(buttonSize)
+                            modifier = Modifier.liquidTrigger(queueButton).size(buttonSize)
                         ) {
                             Icon(Icons.Default.QueueMusic, "Queue", modifier = Modifier.size(iconSize))
                         }
@@ -1160,13 +1205,13 @@ fun PlayerScreen(
                         }
                         
                         FilledIconButton(
-                            onClick = { showPlaylistMenu = true },
+                            onClick = { openOptions(bottomOptionsButton) },
                             shape = moreShape,
                             colors = IconButtonDefaults.filledIconButtonColors(
-                                containerColor = if (showPlaylistMenu) activeColor else bottomButtonColor,
-                                contentColor = if (showPlaylistMenu) Color.Black else bottomIconColor
+                                containerColor = bottomButtonColor,
+                                contentColor = bottomIconColor
                             ),
-                            modifier = Modifier.size(buttonSize)
+                            modifier = Modifier.liquidTrigger(bottomOptionsButton).size(buttonSize)
                         ) {
                             Icon(
                                 Icons.Default.MoreVert,
@@ -1223,6 +1268,8 @@ fun PlayerScreen(
                                     tint = Color.White,
                                     modifier = Modifier.size(54.dp)
                                 )
+                            } else if (isStarting) {
+                                StartingSpinner(46.dp, Color.White)
                             } else {
                                 Icon(
                                     imageVector = if (isPlaying) Icons.Rounded.Pause else Icons.Rounded.PlayArrow,
@@ -1360,16 +1407,16 @@ fun PlayerScreen(
                         // Queue
                         Box(
                             modifier = Modifier
+                                .liquidTrigger(queueButton)
                                 .size(44.dp)
                                 .clip(CircleShape)
-                                .background(if (showQueueSheet) Color.White.copy(alpha = 0.20f) else Color.Transparent)
-                                .clickable { showQueueSheet = !showQueueSheet },
+                                .clickable { showQueueSheet = true },
                             contentAlignment = Alignment.Center
                         ) {
                             Icon(
                                 imageVector = Icons.AutoMirrored.Rounded.QueueMusic,
                                 contentDescription = "Queue",
-                                tint = Color.White.copy(alpha = if (showQueueSheet) 1f else 0.75f),
+                                tint = Color.White.copy(alpha = 0.75f),
                                 modifier = Modifier.size(24.dp)
                             )
                         }
@@ -1535,22 +1582,65 @@ fun PlayerScreen(
         }
     }
 
-    if (showQueueSheet) {
-        QueueBottomSheet(
-            queue = queue,
-            currentIndex = currentIndex,
-            onDismiss = { showQueueSheet = false },
-            onTrackClick = { clickedTrack ->
-                viewModel.playTrackFromQueue(clickedTrack)
-            },
-            onRemoveTrack = { index ->
-                viewModel.removeTrackAt(index)
-            },
-            onTrackIndexClick = { index ->
-                viewModel.playTrackAtIndex(index)
-            },
-            onMoveTrack = viewModel::moveQueueItem
-        )
+    QueueBottomSheet(
+        visible = showQueueSheet,
+        popup = queuePopup,
+        hazeState = popupHazeState,
+        queue = queue,
+        currentIndex = currentIndex,
+        isPlaying = isPlaying,
+        onDismiss = { showQueueSheet = false },
+        onTrackIndexClick = viewModel::playTrackAtIndex,
+        onRemoveTrack = viewModel::removeTrackAt,
+        onMoveTrack = viewModel::moveQueueItem
+    )
+
+    val webState = viewModel.webState.collectAsStateWithLifecycle()
+    // Spotify's own player decides the source and quality of its songs.
+    val hasSources by remember { derivedStateOf { webState.value.track == null } }
+    PlayerMenuBottomSheet(
+        visible = showPlaylistMenu,
+        popup = optionsPopup,
+        hazeState = popupHazeState,
+        triggerIcon = if (useNewPlayerDesign && !useMinimalisticPlayerDesign) Icons.Default.MoreVert else Icons.Rounded.MoreHoriz,
+        track = track,
+        isLiked = localIsLiked,
+        onToggleLike = {
+            localIsLiked = !localIsLiked
+            viewModel.toggleLike()
+        },
+        onDismiss = { showPlaylistMenu = false },
+        onViewArtist = { artistName ->
+            onBackClick()
+            onArtistClick(artistName)
+        },
+        onViewAlbum = { albumTarget ->
+            onBackClick()
+            onAlbumClick(albumTarget)
+        },
+        onOpenEqualizer = {
+            showEqualizerDialog = true
+        },
+        onAddToPlaylist = {
+            showAddToPlaylistDialog = true
+        },
+        onPlayNext = { t ->
+            viewModel.playNext(t)
+        },
+        onAddToQueue = { t ->
+            viewModel.addToQueue(t)
+        },
+        onShowDetails = {
+            showSongDetailsDialog = true
+        },
+        sleepTimerActive = sleepTimerActive,
+        onStartSleepTimer = viewModel::startSleepTimer,
+        onStopSleepTimer = viewModel::clearSleepTimer,
+        onDownloadToFolder = viewModel::downloadToFolder,
+        onUpgradeQuality = if (hasSources) viewModel::upgradeQuality else null,
+        onOriginalAudio = if (hasSources) viewModel::useOriginalAudio else null,
+        audioFormat = audioFormatInfo
+    )
     }
 
     if (showSleepTimerDialog) {
@@ -1567,50 +1657,6 @@ fun PlayerScreen(
             track = track,
             viewModel = viewModel,
             onDismiss = { showLyricsSheet = false }
-        )
-    }
-
-    if (showPlaylistMenu) {
-        val webState by viewModel.webState.collectAsStateWithLifecycle()
-        // Spotify's own player decides the source and quality of its songs.
-        val hasSources = webState.track == null
-        PlayerMenuBottomSheet(
-            track = track,
-            isLiked = localIsLiked,
-            onToggleLike = {
-                localIsLiked = !localIsLiked
-                viewModel.toggleLike()
-            },
-            onDismiss = { showPlaylistMenu = false },
-            onViewArtist = { artistName ->
-                onBackClick()
-                onArtistClick(artistName)
-            },
-            onViewAlbum = { albumTarget ->
-                onBackClick()
-                onAlbumClick(albumTarget)
-            },
-            onOpenEqualizer = {
-                showEqualizerDialog = true
-            },
-            onAddToPlaylist = {
-                showAddToPlaylistDialog = true
-            },
-            onPlayNext = { t ->
-                viewModel.playNext(t)
-            },
-            onAddToQueue = { t ->
-                viewModel.addToQueue(t)
-            },
-            onShowDetails = {
-                showSongDetailsDialog = true
-            },
-            sleepTimerActive = sleepTimerActive,
-            onSleepTimer = { if (sleepTimerActive) viewModel.clearSleepTimer() else showSleepTimerDialog = true },
-            onDownloadToFolder = viewModel::downloadToFolder,
-            onUpgradeQuality = if (hasSources) viewModel::upgradeQuality else null,
-            onOriginalAudio = if (hasSources) viewModel::useOriginalAudio else null,
-            audioFormat = audioFormatInfo
         )
     }
 

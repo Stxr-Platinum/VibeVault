@@ -23,7 +23,6 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -31,15 +30,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.vibevault.app.ui.viewmodel.PlayerViewModel
-import kotlinx.coroutines.delay
 
 /**
  * The window's place for Spotify's page, and what it has to tell the user: one unseen pixel while
- * it plays, the whole screen while it asks for a sign-in, a card while it starts or after an error.
+ * it plays, the whole screen while it asks for a sign-in, a card after an error. A song that is
+ * still starting shows on the play button instead ([StartingSpinner]).
  * Nothing at all while Spotify is not connected.
  */
 @Composable
@@ -68,15 +71,9 @@ fun SpotifyWebPlayer(viewModel: PlayerViewModel, modifier: Modifier = Modifier) 
             )
         }
 
-        // A song that starts at once needs no message.
-        var slowStart by remember { mutableStateOf(false) }
-        LaunchedEffect(web.isLoading, web.track?.id) {
-            slowStart = false
-            if (web.isLoading) { delay(1_200); slowStart = true }
-        }
         var closedError by remember(web.error) { mutableStateOf(false) }
         val error = web.error.takeUnless { closedError }
-        if (!login && (error != null || slowStart)) {
+        if (!login && error != null) {
             FloatingFrostedSurface(
                 Modifier.align(Alignment.TopCenter).statusBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp).widthIn(max = 480.dp),
             ) {
@@ -85,21 +82,29 @@ fun SpotifyWebPlayer(viewModel: PlayerViewModel, modifier: Modifier = Modifier) 
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
-                    if (error == null) CircularProgressIndicator(Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
                     Text(
-                        error ?: "Starting Spotify…",
+                        error,
                         Modifier.weight(1f, fill = false).padding(vertical = 8.dp),
                         color = Color.White,
                         style = MaterialTheme.typography.bodyMedium,
                     )
-                    if (error != null) {
-                        TextButton(onClick = viewModel::retrySpotify) { Text("Retry") }
-                        IconButton(onClick = { closedError = true }) {
-                            Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
-                        }
+                    TextButton(onClick = viewModel::retrySpotify) { Text("Retry") }
+                    IconButton(onClick = { closedError = true }) {
+                        Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
                     }
                 }
             }
         }
     }
+}
+
+/** Takes the play button's icon while a Spotify song is starting; the button still pauses. */
+@Composable
+fun StartingSpinner(size: Dp, color: Color) {
+    CircularProgressIndicator(
+        modifier = Modifier.size(size).semantics { contentDescription = "Loading" },
+        color = color,
+        strokeWidth = size / 12,
+        strokeCap = StrokeCap.Round,
+    )
 }

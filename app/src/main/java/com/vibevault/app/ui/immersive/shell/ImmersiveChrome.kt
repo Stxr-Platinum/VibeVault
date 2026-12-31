@@ -126,12 +126,12 @@ fun rememberBarControlSize(): Dp {
 
 val ImmersiveHeaderContentHeight = 64.dp
 private val HeaderCorner = 28.dp
-private val HeaderOverscan = 48.dp
+private val HeaderOverscan = 32.dp
 private val HeaderShape = RoundedCornerShape(bottomStart = HeaderCorner, bottomEnd = HeaderCorner)
 
 @Composable
 fun immersiveHeaderContentPadding(): Dp =
-    WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + ImmersiveHeaderContentHeight + 12.dp
+    WindowInsets.statusBars.asPaddingValues().calculateTopPadding() + ImmersiveHeaderContentHeight + 10.dp
 
 @Composable
 fun rememberTopBarCollapse(state: LazyListState, distance: Dp = 40.dp): () -> Float {
@@ -152,15 +152,9 @@ internal fun ImmersiveTopGlass(visible: () -> Float, modifier: Modifier, hazeSta
     val overscan = with(LocalDensity.current) { HeaderOverscan.roundToPx() }
     val glass = when {
         page != null && hazeState != null && hazeState === LocalImmersiveHaze.current ->
-            Modifier.immersiveLiquidGlass(
-                shape = HeaderShape,
-                page = page,
-                tint = Immersive.Page.copy(alpha = 0.28f),
-                lens = true,
-                rim = true,
-            )
-        hazeState != null -> Modifier.clip(HeaderShape).immersiveFrost(hazeState, tint = Immersive.Page.copy(alpha = 0.38f))
-        else -> Modifier.background(Immersive.Page.copy(alpha = 0.85f), HeaderShape)
+            Modifier.immersiveLiquidGlass(HeaderShape, page)
+        hazeState != null -> Modifier.clip(HeaderShape).immersiveFrost(hazeState, tint = Immersive.Page.copy(alpha = 0.55f))
+        else -> Modifier.background(Immersive.Page.copy(alpha = 0.94f), HeaderShape)
     }
     Box(
         modifier
@@ -173,36 +167,7 @@ internal fun ImmersiveTopGlass(visible: () -> Float, modifier: Modifier, hazeSta
                 alpha = if (reduce) (if (v > 0.02f) 1f else 0f) else v
             }
             .then(glass),
-    ) {
-        // Specular bottom hairline highlight
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(0.75.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    androidx.compose.ui.graphics.Brush.horizontalGradient(
-                        0f to Color.Transparent,
-                        0.2f to Color.White.copy(alpha = 0.18f),
-                        0.8f to Color.White.copy(alpha = 0.18f),
-                        1f to Color.Transparent,
-                    )
-                )
-        )
-        // Smooth gradient fade into Color.Transparent at the bottom edge so it blends seamlessly with zero hard block cutoff
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(28.dp)
-                .align(Alignment.BottomCenter)
-                .background(
-                    androidx.compose.ui.graphics.Brush.verticalGradient(
-                        0f to Immersive.Page.copy(alpha = 0.15f),
-                        1f to Color.Transparent,
-                    )
-                )
-        )
-    }
+    )
 }
 
 @Composable

@@ -33,7 +33,7 @@ object DatabaseModule {
         AppDatabase::class.java,
         "vibevault_db"
     )
-        .addMigrations(AppDatabase.MIGRATION_10_11)
+        .addMigrations(AppDatabase.MIGRATION_10_11, AppDatabase.MIGRATION_11_12)
         .fallbackToDestructiveMigration()
         .build()
 

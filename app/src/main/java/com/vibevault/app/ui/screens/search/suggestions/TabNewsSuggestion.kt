@@ -93,7 +93,7 @@ fun SuggestionsTabContent(
                 }
             }
 
-            // 1. Suggestions (Personalized with User Habits + Charts in HorizontalPager)
+            // 1. Suggestions (similar to the listening history, the charts without one)
             suggestionTracks?.let { tracks ->
                 item(key = "suggestions_pager_section") {
                     TrendingAppleMusicSection(
@@ -327,8 +327,10 @@ fun TrendingAppleMusicSection(
     onMoreClick: () -> Unit
 ) {
     if (tracks.isEmpty()) return
-    val displayTracks = tracks.take(29)
-    val totalItems = displayTracks.size + 1
+    val displayTracks = tracks.take(SUGGESTION_COUNT)
+    // Songs picked from the listening history have no chart to open or rank to show.
+    val isChart = tracks.first().id == null
+    val totalItems = displayTracks.size + if (isChart) 1 else 0
     val pagerState = rememberPagerState(pageCount = { (totalItems + 4) / 5 })
     val coroutineScope = rememberCoroutineScope()
 
@@ -377,7 +379,7 @@ fun TrendingAppleMusicSection(
                 val endIdx = minOf(startIdx + 5, totalItems)
                 val countInPage = endIdx - startIdx
                 for (i in startIdx until endIdx) {
-                    val isMoreCard = i == 29
+                    val isMoreCard = i == displayTracks.size
                     val indexInPage = i - startIdx
                     val shape = listItemShape(indexInPage, countInPage, radius = 20.dp)
                     if (isMoreCard) {
@@ -416,7 +418,7 @@ fun TrendingAppleMusicSection(
                                 )
                             }
                         }
-                    } else if (i < displayTracks.size) {
+                    } else {
                         val track = displayTracks[i]
                         Box(
                             modifier = Modifier
@@ -455,7 +457,7 @@ fun TrendingAppleMusicSection(
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
-                                    Row(
+                                    if (isChart) Row(
                                         verticalAlignment = Alignment.CenterVertically,
                                         modifier = Modifier.padding(top = 4.dp)
                                     ) {

@@ -9,7 +9,7 @@ interface LikedSongDao {
     @Query("SELECT * FROM liked_songs ORDER BY createdAt DESC")
     fun getAllLikedSongs(): Flow<List<LikedSongEntity>>
 
-    @Query("SELECT id FROM liked_songs")
+    @Query("SELECT id FROM liked_songs WHERE isDeleted = 0")
     suspend fun getLikedSongIds(): List<String>
 
     @Query("SELECT EXISTS(SELECT 1 FROM liked_songs WHERE id = :trackId AND isDeleted = 0)")
@@ -20,6 +20,9 @@ interface LikedSongDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertLikedSong(song: LikedSongEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertLikedSongs(songs: List<LikedSongEntity>)
 
     @Query("DELETE FROM liked_songs WHERE id = :trackId")
     suspend fun deleteLikedSong(trackId: String)

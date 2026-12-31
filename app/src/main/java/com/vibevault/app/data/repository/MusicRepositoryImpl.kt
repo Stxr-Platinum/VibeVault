@@ -1,21 +1,28 @@
 package com.vibevault.app.data.repository
 
+import android.content.Context
 import android.util.Log
 import com.vibevault.app.core.session.SessionManager
 import com.vibevault.app.data.local.dao.*
 import com.vibevault.app.data.local.entity.*
 import com.vibevault.app.data.mapper.*
 import com.music.spotify.models.SpotifyArtistOverview
+import com.vibevault.app.data.remote.PlaylistRemote
 import com.vibevault.app.data.remote.api.SpotifyApiService
 import com.vibevault.app.data.remote.api.toDto
 import com.vibevault.app.data.remote.dto.*
 import com.vibevault.app.data.spotify.MyspotiRuntime
+import com.vibevault.app.data.spotify.SpotifySyncQueue
+import com.vibevault.app.data.spotify.SpotifyWrite
 import com.vibevault.app.data.spotify.isSpotifyId
 import com.vibevault.app.data.spotify.mergeSearchResultsForSpotify
+import com.vibevault.app.data.spotify.mergeSpotifyPlaylist
+import com.vibevault.app.data.spotify.recordingOf
 import com.vibevault.app.data.spotify.sameSongAs
 import com.vibevault.app.data.sync.SyncScheduler
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.domain.repository.MusicRepository
+import dagger.hilt.android.qualifiers.ApplicationContext
 import io.github.jan.supabase.postgrest.Postgrest
 import io.github.jan.supabase.postgrest.from
 import com.vibevault.app.data.stats.ListeningStats
@@ -36,6 +43,7 @@ import kotlinx.serialization.json.*
 import com.vibevault.app.domain.model.*
 import com.vibevault.app.player.queue.filterDiverseCharacteristics
 import com.vibevault.app.extensions.toTrack
+import java.io.File
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -53,10 +61,12 @@ class MusicRepositoryImpl @Inject constructor(
     private val logDao: LogDao,
     private val cachedPlaylistDao: CachedPlaylistDao,
     private val postgrest: Postgrest,
+    private val playlistRemote: PlaylistRemote,
     private val spotifyApi: SpotifyApiService,
     private val syncScheduler: SyncScheduler,
     private val sessionManager: SessionManager,
-    private val spotifyRuntime: MyspotiRuntime
+    private val spotifyRuntime: MyspotiRuntime,
+    @ApplicationContext context: Context
 ) : MusicRepository {
 
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -594,6 +604,7 @@ class MusicRepositoryImpl @Inject constructor(
         deviceDao.clearAll()
         logDao.clearAll()
         clearSpotifyCache()
+        playlistRows.clear()
         prefs.edit().remove("last_replay_synced_user_id").apply()
         ListeningStats.clearAll()
     }
@@ -608,86 +619,44 @@ class MusicRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun syncFromRemote() = kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
+    /** Every part on its own, so that a slow or failing one holds up no other. */
+    override suspend fun syncFromRemote() = withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) {
         val userId = sessionManager.userId ?: return@withContext
         Log.d("SpotifyDebug", "MusicRepo: syncFromRemote started for $userId")
-        
-        // 1. Sync Profile
-        try {
-            Log.d("SpotifyDebug", "MusicRepo: Syncing profile...")
-            val profile = postgrest.from("profiles")
-                .select { filter { eq("id", userId) } }
-                .decodeSingleOrNull<Map<String, kotlinx.serialization.json.JsonElement>>()
-            
-            profile?.let {
-                val name = it["account_holder_name"]?.toString()?.removeSurrounding("\"")
-                val avatar = it["avatar_url"]?.toString()?.removeSurrounding("\"")
-                sessionManager.updateProfileMetadata(name, avatar)
-                Log.d("SpotifyDebug", "MusicRepo: Profile synced: $name")
-            }
+
+        suspend fun part(name: String, sync: suspend () -> Unit) = try {
+            sync()
         } catch (e: Exception) {
-            Log.e("SpotifyDebug", "MusicRepo: Profile sync FAILED", e)
+            Log.e("SpotifyDebug", "MusicRepo: $name sync FAILED", e)
+            Unit
         }
 
-        // 2. Sync Likes
-        try {
-            Log.d("SpotifyDebug", "MusicRepo: Syncing likes...")
-            val remoteLikes = postgrest.from("liked_songs")
-                .select { filter { eq("user_id", userId) } }
-                .decodeList<LikeDto>()
-            
-            Log.d("SpotifyDebug", "MusicRepo: Fetched ${remoteLikes.size} remote likes")
-            remoteLikes.forEach { dto ->
-                likedSongDao.insertLikedSong(dto.toLikedSongEntity())
-            }
-        } catch (e: Exception) {
-            Log.e("SpotifyDebug", "MusicRepo: Likes sync FAILED", e)
-        }
-
-        // 3. Sync Playlists
-        try {
-            Log.d("SpotifyDebug", "MusicRepo: Syncing playlists...")
-            val remotePlaylists = postgrest.from("playlists")
-                .select { filter { eq("user_id", userId) } }
-                .decodeList<PlaylistDto>()
-            
-            Log.d("SpotifyDebug", "MusicRepo: Fetched ${remotePlaylists.size} remote playlists")
-            remotePlaylists.forEach { dto ->
-                playlistDao.insertPlaylistFromRemote(dto.toPlaylistEntity())
-                
-                // 4. Sync Playlist Tracks
-                try {
-                    val remotePTs = postgrest.from("playlist_tracks")
-                        .select { filter { eq("playlist_id", dto.id) } }
-                        .decodeList<PlaylistTrackDto>()
-                    
-                    remotePTs.forEach { ptDto ->
-                        playlistDao.addTrackToPlaylistFromRemote(ptDto.toCrossRef())
+        coroutineScope {
+            launch {
+                part("Profile") {
+                    val profile = postgrest.from("profiles")
+                        .select { filter { eq("id", userId) } }
+                        .decodeSingleOrNull<Map<String, kotlinx.serialization.json.JsonElement>>()
+                    profile?.let {
+                        val name = it["account_holder_name"]?.toString()?.removeSurrounding("\"")
+                        val avatar = it["avatar_url"]?.toString()?.removeSurrounding("\"")
+                        sessionManager.updateProfileMetadata(name, avatar)
                     }
-                } catch (e: Exception) {
-                    Log.e("SpotifyDebug", "MusicRepo: Playlist tracks sync FAILED for ${dto.id}", e)
                 }
             }
-        } catch (e: Exception) {
-            Log.e("SpotifyDebug", "MusicRepo: Playlists sync FAILED", e)
+            launch {
+                part("Likes") { likedSongDao.insertLikedSongs(playlistRemote.likes(userId).map { it.toLikedSongEntity() }) }
+            }
+            launch {
+                part("Playlists") {
+                    val playlists = playlistRemote.playlists(userId)
+                    playlistDao.insertPlaylistsFromRemote(playlists.map { it.toPlaylistEntity() })
+                    playlistDao.addTracksToPlaylists(playlistRemote.playlistTracks(playlists.map { it.id }).map { it.toCrossRef() })
+                }
+            }
+            launch { part("Recently played") { syncRecentlyPlayed() } }
+            launch { part("Replay stats") { syncReplayStats() } }
         }
-        
-        // 5. Sync Recently Played
-        try {
-            Log.d("SpotifyDebug", "MusicRepo: Syncing recently played...")
-            syncRecentlyPlayed()
-        } catch (e: Exception) {
-            Log.e("SpotifyDebug", "MusicRepo: Recently played sync FAILED", e)
-        }
-
-        // 6. Sync Your Replay Stats (user_replay_stats)
-        try {
-            Log.d("SpotifyDebug", "MusicRepo: Syncing Replay stats...")
-            syncReplayStats()
-        } catch (e: Exception) {
-            Log.e("SpotifyDebug", "MusicRepo: Replay stats sync FAILED", e)
-        }
-
         Log.i("SpotifyDebug", "MusicRepo: Full sync completed (with potential partial failures logged)")
     }
 
@@ -721,11 +690,6 @@ class MusicRepositoryImpl @Inject constructor(
         if (!force && coldBootSyncCompleted.get()) return
         coldBootSyncMutex.withLock {
             if (!force && coldBootSyncCompleted.get()) return@withLock
-            // Pre-warm single-account Spotify playlist cache synchronously before background refresh
-            val prewarmed = loadSpotifyPlaylistsFromCache()
-            if (prewarmed.isNotEmpty() && _cachedSpotifyPlaylists.value != prewarmed) {
-                _cachedSpotifyPlaylists.value = prewarmed
-            }
             withContext(Dispatchers.IO) {
                 coroutineScope {
                     val remoteJob = async { runCatching { syncFromRemote() } }
@@ -734,6 +698,7 @@ class MusicRepositoryImpl @Inject constructor(
                     // After Supabase's rows, so that a like only waiting to be sent is known here.
                     runCatching { importSpotifyLikes() }.onFailure { Log.w("MusicRepo", "Liked Songs import failed", it) }
                     spotifyJob.await()
+                    runCatching { fillEmptySpotifyPlaylists() }.onFailure { Log.w("MusicRepo", "Playlist songs not fetched", it) }
                 }
             }
             coldBootSyncCompleted.set(true)
@@ -753,38 +718,18 @@ class MusicRepositoryImpl @Inject constructor(
         var offset = 0
         while (true) {
             val songs = spotifyApi.getLikedSongs(offset).getOrThrow().toTracks()
-            val missing = songs.filter { it.id !in waiting && !likedSongDao.isLiked(it.id) }
-            missing.forEachIndexed { index, track ->
+            // toTracks() has marked the ones that are liked here already.
+            val missing = songs.filter { it.id !in waiting && !it.isLiked }
+            likedSongDao.insertLikedSongs(missing.mapIndexed { index, track ->
                 // Spotify lists the newest first; keep that order here.
                 val likedAt = now - offset - index
-                likedSongDao.insertLikedSong(track.toLikedEntity().copy(createdAt = likedAt, clientTimestamp = likedAt))
-            }
+                track.toLikedEntity().copy(createdAt = likedAt, clientTimestamp = likedAt)
+            })
             offset += 50
             if (songs.isEmpty() || (missing.isEmpty() && prefs.getBoolean(doneKey, false))) break
         }
         prefs.edit().putBoolean(doneKey, true).apply()
         syncScheduler.syncNow()
-    }
-
-    override suspend fun onSpotifyDisconnected() {
-        // Keep the most recently logged-in Spotify account's playlists stored and visible
-        val cached = loadSpotifyPlaylistsFromCache()
-        if (cached.isNotEmpty() && _cachedSpotifyPlaylists.value != cached) {
-            _cachedSpotifyPlaylists.value = cached
-        }
-        _spotifyPlaylistsTrigger.tryEmit(Unit)
-    }
-
-    override suspend fun onSpotifyAccountLinked(accountId: String?) {
-        val previousAccountId = prefs.getString("last_spotify_account_id", null)
-        if (previousAccountId == null || (!accountId.isNullOrBlank() && accountId != previousAccountId)) {
-            // Overwrite local cache cleanly for the newly linked Spotify account
-            clearSpotifyCache()
-        }
-        if (!accountId.isNullOrBlank()) {
-            prefs.edit().putString("last_spotify_account_id", accountId).apply()
-        }
-        backgroundSyncSpotifyPlaylists()
     }
 
     override suspend fun syncRecentlyPlayed() {
@@ -815,8 +760,7 @@ class MusicRepositoryImpl @Inject constructor(
                 )
             }
             
-            // Batch update local database
-            entities.forEach { historyDao.insertHistory(it) }
+            historyDao.insertHistory(entities)
             Log.d("MusicRepo", "Synced ${entities.size} history items directly from Supabase")
             
         } catch (e: Exception) {
@@ -871,12 +815,8 @@ class MusicRepositoryImpl @Inject constructor(
             syncScheduler.syncNow()
         }
 
-        // 2. Update in-memory & persistent disk cache for Spotify playlists
-        val updatedCache = _cachedSpotifyPlaylists.value.map {
-            if (it.id == playlistId) it.copy(coverUrl = coverUrl) else it
-        }
-        saveSpotifyPlaylistsToCache(updatedCache)
-        _spotifyPlaylistsTrigger.tryEmit(Unit)
+        // 2. Update the cached Spotify playlist
+        cachedPlaylistDao.updateCover(playlistId, coverUrl)
 
         // 3. Update in Supabase `spotify_playlists` table if user logged in
         // Only send web-compatible URLs (http://, https://, data:image/...) to Supabase
@@ -901,22 +841,14 @@ class MusicRepositoryImpl @Inject constructor(
     override suspend fun deletePlaylist(playlistId: String) {
         addDeletedSpotifyPlaylistId(playlistId)
         
-        // 1. Remove from in-memory and disk cached Spotify playlists
-        val updatedCache = _cachedSpotifyPlaylists.value.filter { it.id != playlistId }
-        saveSpotifyPlaylistsToCache(updatedCache)
-        _spotifyPlaylistsTrigger.tryEmit(Unit)
+        // 1. Remove from the cached Spotify playlists
+        cachedPlaylistDao.deletePlaylist(playlistId)
 
         // 2. Delete from Supabase if user logged in
         val userId = sessionManager.userId
         if (userId != null) {
             try {
-                postgrest.from("spotify_playlists")
-                    .delete {
-                        filter {
-                            eq("user_id", userId)
-                            eq("playlist_id", playlistId)
-                        }
-                    }
+                playlistRemote.deleteSpotifyPlaylists(userId, listOf(playlistId))
             } catch (e: Exception) {
                 Log.e("MusicRepo", "Failed to delete Spotify playlist from Supabase", e)
             }
@@ -939,37 +871,39 @@ class MusicRepositoryImpl @Inject constructor(
         historyDao.getHistoryForTrack(trackId)?.let {
             return Track(id = trackId, title = it.title, artist = it.artist, album = it.album, albumImageUrl = it.albumImageUrl, durationMs = 0L)
         }
+        cachedPlaylistDao.findTrack(trackId)?.let { return it.toDomainTrack() }
         return if (isSpotifyId(trackId)) null else resolveTrackLinks(trackId).getOrNull()?.takeIf { it.id == trackId }
     }
 
     override suspend fun addTrackToPlaylist(playlistId: String, trackId: String) {
-        val track = trackMetadata(trackId) ?: return
+        addTracksToPlaylist(playlistId, listOf(trackMetadata(trackId) ?: return))
+    }
+
+    override suspend fun addTracksToPlaylist(playlistId: String, tracks: List<Track>) {
         if (isSpotifyId(playlistId)) {
-            if (!spotifyConnected || !isSpotifyId(trackId)) return
-            val tracks = getSpotifyPlaylistTracksFromCache(playlistId)
-            if (tracks.isNotEmpty()) saveSpotifyPlaylistTracksToCache(playlistId, (tracks + track).distinctBy { it.id })
-            spotifyRuntime.syncAddTrackToPlaylist(playlistId, trackId)
-        } else {
-            playlistDao.addTrackToPlaylist(
-                PlaylistTrackCrossRef(
-                    playlistId = playlistId,
-                    trackId = trackId,
-                    title = track.title,
-                    artist = track.artist,
-                    album = track.album,
-                    albumImageUrl = track.albumImageUrl,
-                    durationMs = track.durationMs,
-                    isSynced = false,
-                    isDeleted = false,
-                    clientTimestamp = System.currentTimeMillis()
-                )
-            )
+            tracks.forEach { addToSpotifyPlaylist(playlistId, it) }
+            return
         }
+        val now = System.currentTimeMillis()
+        playlistDao.addTracksToPlaylists(tracks.map { track ->
+            PlaylistTrackCrossRef(
+                playlistId = playlistId,
+                trackId = track.id,
+                title = track.title,
+                artist = track.artist,
+                album = track.album,
+                albumImageUrl = track.albumImageUrl,
+                durationMs = track.durationMs,
+                isSynced = false,
+                isDeleted = false,
+                clientTimestamp = now
+            )
+        })
         syncScheduler.syncNow()
     }
 
     override suspend fun isTrackInPlaylist(playlistId: String, trackId: String): Boolean {
-        if (isSpotifyId(playlistId)) return getSpotifyPlaylistTracksFromCache(playlistId).any { it.id == trackId }
+        if (isSpotifyId(playlistId)) return cachedTracks(playlistId).any { it.id == trackId }
         val crossRef = playlistDao.getCrossRef(playlistId, trackId)
         return crossRef != null && !crossRef.isDeleted
     }
@@ -977,14 +911,45 @@ class MusicRepositoryImpl @Inject constructor(
     override suspend fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
         if (isSpotifyId(playlistId)) {
             if (!spotifyConnected) return
-            saveSpotifyPlaylistTracksToCache(playlistId, getSpotifyPlaylistTracksFromCache(playlistId).filter { it.id != trackId })
-            spotifyRuntime.syncRemoveTrackFromPlaylist(playlistId, trackId)
-            syncScheduler.syncNow()
+            playlistWrites.withLock {
+                saveSpotifyTracks(playlistId, cachedTracks(playlistId).filter { it.id != trackId })
+                queuePlaylistChange(SpotifyWrite.Kind.REMOVE, playlistId, trackId)
+            }
             return
         }
         val ref = playlistDao.getCrossRef(playlistId, trackId) ?: return
         playlistDao.addTrackToPlaylist(ref.copy(isDeleted = true, isSynced = false, clientTimestamp = System.currentTimeMillis()))
         syncScheduler.syncNow()
+    }
+
+    override suspend fun addToSpotifyPlaylist(playlistId: String, track: Track): PlaylistAddResult = withContext(Dispatchers.IO) {
+        if (!spotifyConnected) return@withContext PlaylistAddResult.FAILED
+        val song = if (isSpotifyId(track.id)) track else {
+            val found = spotifyApi.searchTracks("${track.title} ${track.artist}").getOrElse { return@withContext PlaylistAddResult.FAILED }
+            found.tracks?.items.orEmpty().toTracks().recordingOf(track) ?: track
+        }
+        if (!isSpotifyId(song.id) && (song.source == "local" || song.localPath != null)) return@withContext PlaylistAddResult.NOT_ON_SPOTIFY
+        // A playlist nobody opened yet has no songs here to look for duplicates in.
+        if (cachedTracks(playlistId).isEmpty()) refreshSpotifyTracks(playlistId)
+        playlistWrites.withLock {
+            val here = cachedTracks(playlistId)
+            if (here.any { it.id == song.id || it.id == track.id || (song.id != track.id && it.sameSongAs(song)) }) {
+                return@withContext PlaylistAddResult.ALREADY_THERE
+            }
+            saveSpotifyTracks(playlistId, here + song)
+            queuePlaylistChange(SpotifyWrite.Kind.ADD, playlistId, song.id)
+        }
+        when {
+            !isSpotifyId(song.id) -> PlaylistAddResult.ONLY_IN_VIBEVAULT
+            song.id != track.id -> PlaylistAddResult.ADDED_SPOTIFY_VERSION
+            else -> PlaylistAddResult.ADDED
+        }
+    }
+
+    override suspend fun getCanvasUrl(track: Track): String? = withContext(Dispatchers.IO) {
+        if (!spotifyConnected) return@withContext null
+        val id = if (isSpotifyId(track.id)) track.id else spotifySearch("${track.title} ${track.artist}").recordingOf(track)?.id
+        id?.let { spotifyApi.getCanvas(it).getOrNull() }?.ifEmpty { null }
     }
 
     override fun getSpotifyRecentlyPlayed(): Flow<List<Track>> =
@@ -1133,30 +1098,41 @@ class MusicRepositoryImpl @Inject constructor(
     private val gson = com.google.gson.Gson()
     private val prefs get() = sessionManager.prefs
 
-    override fun clearSpotifyCache() {
-        val editor = prefs.edit()
-            .remove("persistent_spotify_playlists")
-            .remove("persistent_spotify_playlists_all")
-            .remove("deleted_spotify_playlist_ids")
-        prefs.all.keys
-            .filter {
-                it.startsWith("persistent_spotify_tracks_") ||
-                    it.startsWith("persistent_spotify_playlists_acct_")
-            }
-            .forEach { editor.remove(it) }
-        editor.apply()
-        _cachedSpotifyPlaylists.value = emptyList()
-        _spotifyPlaylistsTrigger.tryEmit(Unit)
-        repoScope.launch {
-            runCatching { cachedPlaylistDao.clearAllSpotifyCache() }
+    private suspend fun clearSpotifyCache() {
+        prefs.edit().remove("deleted_spotify_playlist_ids").apply()
+        cachedPlaylistDao.clearAllSpotifyCache()
+    }
+
+    /** One library sync at a time; the cold boot and a fresh sign-in ask for one together. */
+    private val librarySync = Mutex()
+
+    /** Guards reading a playlist's songs and writing them back. */
+    private val playlistWrites = Mutex()
+
+    /** Songs put into or taken out of a Spotify playlist that its copy in Supabase still has to be told about. */
+    private val playlistRows = SpotifySyncQueue(File(context.filesDir, "spotify/pending-playlist-rows.json"), ::sendPlaylistRow)
+
+    private suspend fun sendPlaylistRow(write: SpotifyWrite) {
+        val userId = sessionManager.userId
+        val playlistId = write.playlistId
+        if (userId == null || userId != write.accountId || playlistId == null) return
+        if (write.kind == SpotifyWrite.Kind.REMOVE) {
+            playlistRemote.deleteSpotifyTracks(userId, playlistId, listOf(write.trackId))
+        } else {
+            val tracks = cachedTracks(playlistId)
+            val position = tracks.indexOfFirst { it.id == write.trackId }
+            if (position >= 0) playlistRemote.saveSpotifyTracks(listOf(tracks[position].toSpotifyRow(userId, playlistId, position)))
         }
     }
 
-    private val _cachedSpotifyPlaylists = MutableStateFlow<List<Playlist>>(emptyList())
-    private val _spotifyPlaylistsTrigger = kotlinx.coroutines.flow.MutableSharedFlow<Unit>(
-        replay = 1,
-        onBufferOverflow = kotlinx.coroutines.channels.BufferOverflow.DROP_OLDEST
-    ).apply { tryEmit(Unit) }
+    private fun queuePlaylistChange(kind: SpotifyWrite.Kind, playlistId: String, trackId: String) {
+        if (kind == SpotifyWrite.Kind.ADD) spotifyRuntime.syncAddTrackToPlaylist(playlistId, trackId)
+        else spotifyRuntime.syncRemoveTrackFromPlaylist(playlistId, trackId)
+        sessionManager.userId?.let { playlistRows.add(SpotifyWrite(kind, trackId, playlistId, accountId = it)) }
+        repoScope.launch { if (!playlistRows.drain()) syncScheduler.syncNow() }
+    }
+
+    override suspend fun flushPlaylistChanges(): Boolean = playlistRows.drain()
 
     private fun getDeletedSpotifyPlaylistIds(): Set<String> {
         return prefs.getStringSet("deleted_spotify_playlist_ids", emptySet()) ?: emptySet()
@@ -1168,91 +1144,211 @@ class MusicRepositoryImpl @Inject constructor(
         prefs.edit().putStringSet("deleted_spotify_playlist_ids", current).apply()
     }
 
-    private fun loadSpotifyPlaylistsFromCache(): List<Playlist> {
-        val json = prefs.getString("persistent_spotify_playlists", null) ?: return emptyList()
-        return try {
-            val type = object : com.google.gson.reflect.TypeToken<List<Playlist>>() {}.type
-            gson.fromJson<List<Playlist>>(json, type) ?: emptyList()
-        } catch (e: Exception) {
-            emptyList()
-        }
-    }
-
-    private fun saveSpotifyPlaylistsToCache(playlists: List<Playlist>) {
-        if (_cachedSpotifyPlaylists.value != playlists) {
-            _cachedSpotifyPlaylists.value = playlists
-        }
-        try {
-            prefs.edit().putString("persistent_spotify_playlists", gson.toJson(playlists)).apply()
-        } catch (e: Exception) {
-            Log.e("MusicRepo", "Failed to save spotify playlists to prefs cache", e)
-        }
-    }
-
-    override fun getUserSpotifyPlaylists(): Flow<List<Playlist>> = combine(
-        _spotifyPlaylistsTrigger,
-        _cachedSpotifyPlaylists
-    ) { _, inMemory ->
+    /** The library used to be JSON in the encrypted preferences; the first start with it in Room moves it over. */
+    private suspend fun importOldLibrary() {
+        val json = prefs.getString("persistent_spotify_playlists", null) ?: return
         val deletedIds = getDeletedSpotifyPlaylistIds()
-        val source = inMemory.ifEmpty { loadSpotifyPlaylistsFromCache() }
-        source.filter { it.id !in deletedIds }
-    }.distinctUntilChanged()
-
-    private suspend fun getSpotifyPlaylistTracksFromCache(playlistId: String): List<Track> {
-        val roomTracks = cachedPlaylistDao.getPlaylistTracks(playlistId)
-        if (roomTracks.isNotEmpty()) {
-            return roomTracks.map { it.toDomainTrack() }
-        }
-        val json = prefs.getString("persistent_spotify_tracks_$playlistId", null) ?: return emptyList()
-        return try {
-            val type = object : com.google.gson.reflect.TypeToken<List<Track>>() {}.type
-            val legacy: List<Track> = gson.fromJson<List<Track>>(json, type) ?: emptyList()
-            if (legacy.isNotEmpty()) {
-                savePlaylistCacheToRoom(playlistId, null, legacy, source = "spotify")
-            }
-            legacy
-        } catch (e: Exception) {
-            emptyList()
-        }
+        val old: List<Playlist> = runCatching {
+            gson.fromJson<List<Playlist>>(json, object : com.google.gson.reflect.TypeToken<List<Playlist>>() {}.type)
+        }.getOrNull().orEmpty().filter { it.id !in deletedIds }
+        cachedPlaylistDao.importLibrary(old.toLibrary())
+        val editor = prefs.edit()
+        prefs.all.keys.filter { it.startsWith("persistent_spotify_") }.forEach { editor.remove(it) }
+        editor.apply()
     }
 
-    private suspend fun saveSpotifyPlaylistTracksToCache(playlistId: String, tracks: List<Track>) {
-        try {
-            prefs.edit().putString("persistent_spotify_tracks_$playlistId", gson.toJson(tracks)).apply()
-            savePlaylistCacheToRoom(playlistId, null, tracks, source = "spotify")
-        } catch (e: Exception) {
-            Log.e("MusicRepo", "Failed to save playlist tracks to cache", e)
+    private fun List<Playlist>.toLibrary(): List<CachedPlaylistEntity> = mapIndexed { index, playlist ->
+        CachedPlaylistEntity(
+            playlistId = playlist.id,
+            title = playlist.title,
+            ownerName = playlist.ownerName.orEmpty(),
+            coverUrl = playlist.coverUrl?.takeIf { it.isNotBlank() },
+            trackCount = playlist.trackCount,
+            source = "spotify",
+            description = playlist.description,
+            ownerId = playlist.ownerId?.takeIf { it.isNotBlank() },
+            libraryOrder = index
+        )
+    }
+
+    override fun getUserSpotifyPlaylists(): Flow<List<Playlist>> = cachedPlaylistDao.observeLibrary()
+        .onStart { importOldLibrary() }
+        .map { rows ->
+            rows.map {
+                Playlist(
+                    id = it.playlistId,
+                    title = it.title,
+                    description = it.description,
+                    coverUrl = it.coverUrl,
+                    ownerName = it.ownerName.ifBlank { null },
+                    ownerId = it.ownerId,
+                    trackCount = it.trackCount
+                )
+            }
         }
+        .distinctUntilChanged()
+        .flowOn(Dispatchers.IO)
+
+    private suspend fun cachedTracks(playlistId: String): List<Track> = cachedPlaylistDao.getPlaylistTracks(playlistId).map { it.toDomainTrack() }
+
+    private fun Track.toCachedTrack(playlistId: String, position: Int, source: String) = CachedPlaylistTrackEntity(
+        playlistId = playlistId,
+        sortOrder = position,
+        trackId = id,
+        title = title,
+        artist = artist,
+        album = album,
+        albumImageUrl = albumImageUrl,
+        audioUrl = audioUrl,
+        durationMs = durationMs,
+        source = source
+    )
+
+    /** Call it with [playlistWrites] held. */
+    private suspend fun saveSpotifyTracks(playlistId: String, tracks: List<Track>) {
+        if (cachedPlaylistDao.getPlaylistMeta(playlistId) == null) {
+            cachedPlaylistDao.upsertPlaylistMeta(
+                CachedPlaylistEntity(playlistId = playlistId, title = "Playlist", ownerName = "Spotify", source = "spotify")
+            )
+        }
+        val changed = cachedPlaylistDao.replacePlaylistTracksIfChanged(
+            playlistId,
+            tracks.mapIndexed { index, track -> track.toCachedTrack(playlistId, index, if (isSpotifyId(track.id)) "spotify" else track.source) }
+        )
+        if (changed) cachedPlaylistDao.updateTrackCounts()
+    }
+
+    private fun Track.toSpotifyRow(userId: String, playlistId: String, position: Int) = SupabaseSpotifyPlaylistTrackDto(
+        userId = userId,
+        playlistId = playlistId,
+        spotifyTrackId = id,
+        title = title,
+        artist = artist,
+        album = album,
+        coverUrl = albumImageUrl,
+        durationMs = durationMs,
+        position = position
+    )
+
+    private fun SupabaseSpotifyPlaylistTrackDto.toTrack() = Track(
+        id = spotifyTrackId,
+        title = title,
+        artist = artist,
+        album = album,
+        albumImageUrl = coverUrl,
+        durationMs = durationMs
+    )
+
+    private suspend fun fetchSpotifyTracks(playlistId: String): List<Track>? {
+        if (!spotifyConnected) return null
+        return spotifyApi.getPlaylistTracks(playlistId).getOrNull()?.mapNotNull { item ->
+            val t = item.track ?: item.item ?: return@mapNotNull null
+            Track(
+                id = t.id ?: return@mapNotNull null,
+                title = t.name,
+                artist = t.artists.firstOrNull()?.name ?: "Unknown",
+                album = t.album?.name ?: "Unknown",
+                albumImageUrl = t.album?.images?.maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }?.url.orEmpty(),
+                durationMs = t.durationMs
+            )
+        }?.distinctBy { it.id }
+    }
+
+    private suspend fun fetchSpotifyRows(playlistId: String): List<SupabaseSpotifyPlaylistTrackDto>? = try {
+        sessionManager.userId?.let { playlistRemote.spotifyTracks(it, listOf(playlistId)).sortedBy { row -> row.position } }
+    } catch (e: kotlinx.coroutines.CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        Log.w("MusicRepo", "Supabase has no answer for playlist $playlistId", e)
+        null
+    }
+
+    /**
+     * Asks Spotify and Supabase once each, at the same time, and brings Room and then Supabase up to date.
+     * False when neither answered.
+     */
+    private suspend fun refreshSpotifyTracks(playlistId: String): Boolean = coroutineScope {
+        suspend fun changes() = (spotifyRuntime.pendingPlaylistChanges() + playlistRows.pending()).filter { it.playlistId == playlistId }
+
+        val waitingBefore = changes()
+        var before = cachedTracks(playlistId).map { it.id }.toSet()
+        val copy = async { fetchSpotifyRows(playlistId) }
+        val live = async { fetchSpotifyTracks(playlistId) }
+
+        val rows = copy.await()
+        if (before.isEmpty() && !rows.isNullOrEmpty()) {
+            // Supabase is usually first: its songs are on screen while Spotify still answers.
+            playlistWrites.withLock {
+                if (cachedTracks(playlistId).isEmpty()) {
+                    saveSpotifyTracks(playlistId, rows.map { it.toTrack() })
+                    before = rows.map { it.spotifyTrackId }.toSet()
+                }
+            }
+        }
+        val spotify = live.await()
+        if (rows == null && spotify == null) return@coroutineScope false
+
+        val merged = playlistWrites.withLock {
+            val here = cachedTracks(playlistId)
+            val ids = here.map { it.id }.toSet()
+            val waiting = waitingBefore + changes()
+            // Compared with [before], what was added or removed here while the answers were on their way.
+            val merged = mergeSpotifyPlaylist(
+                // An empty answer for a playlist that has songs here is a failed one.
+                spotify = spotify?.takeIf { it.isNotEmpty() || here.isEmpty() },
+                copy = rows?.map { it.toTrack() }?.takeIf { it.isNotEmpty() || here.isEmpty() },
+                here = here,
+                added = waiting.filter { it.kind == SpotifyWrite.Kind.ADD }.map { it.trackId }.toSet().intersect(ids) + (ids - before),
+                removed = waiting.filter { it.kind == SpotifyWrite.Kind.REMOVE }.map { it.trackId }.toSet() - ids + (before - ids)
+            )
+            saveSpotifyTracks(playlistId, merged)
+            merged
+        }
+
+        val userId = sessionManager.userId
+        if (userId != null && rows != null && !spotify.isNullOrEmpty()) {
+            try {
+                val stored = rows.associate { it.spotifyTrackId to it.copy(createdAt = null) }
+                val wanted = merged.mapIndexed { index, track -> track.toSpotifyRow(userId, playlistId, index) }
+                val wantedIds = merged.map { it.id }.toSet()
+                playlistRemote.deleteSpotifyTracks(userId, playlistId, stored.keys.filter { isSpotifyId(it) && it !in wantedIds })
+                playlistRemote.saveSpotifyTracks(wanted.filter { stored[it.spotifyTrackId] != it })
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e("SpotifySync", "Error storing tracks for $playlistId", e)
+            }
+        }
+        true
+    }
+
+    /** Songs for the library's playlists that have none here yet, all in one go. */
+    private suspend fun fillEmptySpotifyPlaylists() {
+        val userId = sessionManager.userId ?: return
+        val filled = cachedPlaylistDao.getPlaylistIdsWithTracks().toSet()
+        val empty = cachedPlaylistDao.getLibrary().map { it.playlistId }.filter { it !in filled }
+        if (empty.isEmpty()) return
+        val rows = playlistRemote.spotifyTracks(userId, empty).groupBy { it.playlistId }.flatMap { (playlistId, songs) ->
+            songs.sortedBy { it.position }.mapIndexed { index, row ->
+                row.toTrack().toCachedTrack(playlistId, index, if (isSpotifyId(row.spotifyTrackId)) "spotify" else "stream")
+            }
+        }
+        playlistWrites.withLock { cachedPlaylistDao.fillEmptyPlaylists(rows) }
     }
 
     private suspend fun savePlaylistCacheToRoom(
         playlistId: String,
-        meta: CachedPlaylistEntity?,
+        meta: CachedPlaylistEntity,
         tracks: List<Track>,
         source: String
     ) {
         // An empty remote answer is usually a failed fetch, so it must not wipe tracks that are already cached
         val keptTracks = if (tracks.isEmpty()) cachedPlaylistDao.getPlaylistTracks(playlistId) else emptyList()
-        if (meta != null) {
-            cachedPlaylistDao.upsertPlaylistMetaIfChanged(
-                if (keptTracks.isEmpty()) meta else meta.copy(trackCount = keptTracks.size)
-            )
-        }
+        cachedPlaylistDao.upsertPlaylistMetaIfChanged(
+            if (keptTracks.isEmpty()) meta else meta.copy(trackCount = keptTracks.size)
+        )
         if (keptTracks.isNotEmpty()) return
-        val entities = tracks.mapIndexed { idx, track ->
-            CachedPlaylistTrackEntity(
-                playlistId = playlistId,
-                sortOrder = idx,
-                trackId = track.id,
-                title = track.title,
-                artist = track.artist,
-                album = track.album,
-                albumImageUrl = track.albumImageUrl,
-                audioUrl = track.audioUrl,
-                durationMs = track.durationMs,
-                source = source
-            )
-        }
+        val entities = tracks.mapIndexed { idx, track -> track.toCachedTrack(playlistId, idx, source) }
         cachedPlaylistDao.replacePlaylistTracksIfChanged(playlistId, entities)
     }
 
@@ -1289,13 +1385,13 @@ class MusicRepositoryImpl @Inject constructor(
             }
             .distinctUntilChanged()
 
-    override suspend fun syncRemotePlaylistInBackground(playlistId: String) = withContext(Dispatchers.IO) {
+    override suspend fun syncRemotePlaylistInBackground(playlistId: String): Boolean = withContext(Dispatchers.IO) {
         try {
             if (playlistId.startsWith("album:")) {
                 val data = playlistId.removePrefix("album:").split("::")
                 val albumName = data.getOrNull(0).orEmpty()
                 val artistName = data.getOrNull(1).orEmpty()
-                if (albumName.isBlank()) return@withContext
+                if (albumName.isBlank()) return@withContext false
 
                 val query = if (artistName.isNotEmpty()) "$albumName $artistName" else albumName
                 var filtered = catalogueSearch(query).getOrNull().orEmpty().filter {
@@ -1320,51 +1416,21 @@ class MusicRepositoryImpl @Inject constructor(
                     )
                     savePlaylistCacheToRoom(playlistId, meta, filtered, source = "album")
                 }
-                return@withContext
+                return@withContext filtered.isNotEmpty()
             }
 
             // Local Supabase-backed user playlist: refresh remote delta into Room if signed in
-            val localPlaylist = playlistDao.getPlaylistById(playlistId)
-            if (localPlaylist != null) {
-                val userId = sessionManager.userId ?: return@withContext
-                val remotePTs = postgrest.from("playlist_tracks")
-                    .select { filter { eq("playlist_id", playlistId) } }
-                    .decodeList<PlaylistTrackDto>()
-                remotePTs.forEach { ptDto ->
-                    val existing = playlistDao.getCrossRef(ptDto.playlistId, ptDto.trackId)
-                    val mapped = ptDto.toCrossRef()
-                    if (existing != mapped) {
-                        playlistDao.addTrackToPlaylistFromRemote(mapped)
-                    }
-                }
-                return@withContext
+            if (playlistDao.getPlaylistById(playlistId) != null) {
+                if (sessionManager.userId == null) return@withContext false
+                val known = playlistDao.getTracksForPlaylist(playlistId).first().toSet()
+                playlistDao.addTracksToPlaylists(playlistRemote.playlistTracks(listOf(playlistId)).map { it.toCrossRef() }.filter { it !in known })
+                return@withContext true
             }
 
-            // Heuristic: treat known cached Spotify IDs or 22-char base62 IDs (without YT prefixes) as Spotify first
-            val isLikelySpotify = _cachedSpotifyPlaylists.value.any { it.id == playlistId } ||
-                (playlistId.length == 22 && playlistId.all { it.isLetterOrDigit() } &&
-                    !playlistId.startsWith("PL") && !playlistId.startsWith("OL") && !playlistId.startsWith("RD"))
-
-            if (isLikelySpotify) {
-                val spResult = forceRefreshSpotifyPlaylist(playlistId)
-                val (freshPlaylist, freshTracks) = spResult.getOrNull() ?: (null to emptyList())
-                if (freshTracks.isNotEmpty() || freshPlaylist != null) {
-                    val meta = CachedPlaylistEntity(
-                        playlistId = playlistId,
-                        title = freshPlaylist?.title ?: cachedPlaylistDao.getPlaylistMeta(playlistId)?.title ?: "Playlist",
-                        ownerName = freshPlaylist?.ownerName ?: "Spotify",
-                        coverUrl = freshPlaylist?.coverUrl?.takeIf { it.isNotBlank() },
-                        trackCount = freshTracks.size.takeIf { it > 0 } ?: freshPlaylist?.trackCount ?: 0,
-                        source = "spotify"
-                    )
-                    savePlaylistCacheToRoom(playlistId, meta, freshTracks, source = "spotify")
-                    return@withContext
-                }
-            }
+            if (isSpotifyId(playlistId)) return@withContext refreshSpotifyTracks(playlistId)
 
             // Try YouTube playlist
-            val ytResult = com.music.innertube.YouTube.playlist(playlistId)
-            ytResult.onSuccess { page ->
+            com.music.innertube.YouTube.playlist(playlistId).onSuccess { page ->
                 val convertedTracks = page.songs.map { song ->
                     Track(
                         id = song.id,
@@ -1385,127 +1451,19 @@ class MusicRepositoryImpl @Inject constructor(
                     source = "youtube"
                 )
                 savePlaylistCacheToRoom(playlistId, meta, convertedTracks, source = "youtube")
-            }.onFailure {
-                if (!isLikelySpotify) {
-                    val spResult = forceRefreshSpotifyPlaylist(playlistId)
-                    val (freshPlaylist, freshTracks) = spResult.getOrNull() ?: (null to emptyList())
-                    if (freshTracks.isNotEmpty() || freshPlaylist != null) {
-                        val meta = CachedPlaylistEntity(
-                            playlistId = playlistId,
-                            title = freshPlaylist?.title ?: "Playlist",
-                            ownerName = freshPlaylist?.ownerName ?: "Spotify",
-                            coverUrl = freshPlaylist?.coverUrl?.takeIf { it.isNotBlank() },
-                            trackCount = freshTracks.size.takeIf { it > 0 } ?: freshPlaylist?.trackCount ?: 0,
-                            source = "spotify"
-                        )
-                        savePlaylistCacheToRoom(playlistId, meta, freshTracks, source = "spotify")
-                    }
-                }
-            }
+            }.isSuccess
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("MusicRepo", "Background playlist sync failed for $playlistId", e)
+            false
         }
     }
 
-    override suspend fun getSpotifyPlaylistTracks(playlistId: String): List<Track> = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-        val cachedTracks = getSpotifyPlaylistTracksFromCache(playlistId)
-        if (cachedTracks.isNotEmpty()) {
-            return@withContext cachedTracks
-        }
-
-        val tracks = mutableListOf<Track>()
-        try {
-            val userId = sessionManager.userId
-            if (userId != null) {
-                val dtos = postgrest.from("spotify_playlist_tracks")
-                    .select {
-                        filter { 
-                            eq("user_id", userId)
-                            eq("playlist_id", playlistId)
-                        }
-                    }
-                    .decodeList<com.vibevault.app.data.remote.dto.SupabaseSpotifyPlaylistTrackDto>()
-                
-                tracks.addAll(dtos.sortedBy { it.position }.map { dto ->
-                    Track(
-                        id = dto.spotifyTrackId,
-                        title = dto.title,
-                        artist = dto.artist,
-                        album = dto.album,
-                        albumImageUrl = dto.coverUrl,
-                        durationMs = dto.durationMs
-                    )
-                })
-            }
-        } catch (e: Exception) {
-            Log.e("MusicRepo", "Failed fetching spotify tracks from Supabase", e)
-        }
-
-        if (tracks.isEmpty() && sessionManager.isSpotifyConnected.value) {
-            try {
-                val result = spotifyApi.getPlaylistTracks(playlistId)
-                if (result.isSuccess) {
-                    val items = result.getOrNull() ?: emptyList()
-                    val directTracks = items.mapNotNull { item ->
-                        val t = item.track ?: item.item ?: return@mapNotNull null
-                        val id = t.id ?: return@mapNotNull null
-                        Track(
-                            id = id,
-                            title = t.name,
-                            artist = t.artists.firstOrNull()?.name ?: "Unknown",
-                            album = t.album?.name ?: "Unknown",
-                            albumImageUrl = t.album?.images?.firstOrNull()?.url ?: "",
-                            durationMs = t.durationMs
-                        )
-                    }
-                    if (directTracks.isNotEmpty()) {
-                        tracks.addAll(directTracks)
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e("MusicRepo", "Direct Spotify track fetch failed for $playlistId", e)
-            }
-        }
-
-        if (tracks.isEmpty() && !(spotifyConnected && isSpotifyId(playlistId))) {
-            try {
-                val ytPlaylist = com.music.innertube.YouTube.playlist(playlistId).getOrNull()
-                if (ytPlaylist != null && ytPlaylist.songs.isNotEmpty()) {
-                    val onlineTracks = ytPlaylist.songs.map { it.toTrack() }
-                    tracks.addAll(onlineTracks)
-                    cacheSpotifyPlaylist(
-                        playlistId = playlistId,
-                        title = ytPlaylist.playlist.title ?: "Playlist",
-                        coverUrl = ytPlaylist.playlist.thumbnail,
-                        tracks = onlineTracks
-                    )
-                }
-            } catch (e: Exception) {
-                Log.e("MusicRepo", "YouTube playlist fetch failed for $playlistId", e)
-            }
-        }
-
-        if (tracks.isNotEmpty()) {
-            saveSpotifyPlaylistTracksToCache(playlistId, tracks)
-        }
-
-        tracks
-    }
-
-    override suspend fun cacheSpotifyPlaylist(playlistId: String, title: String, coverUrl: String?, tracks: List<Track>) {
-        kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            try {
-                // Cache track metadata locally for offline lookup without inserting a user PlaylistEntity
-                tracks.forEach { track ->
-                    try {
-                        likedSongDao.insertLikedSong(track.toLikedEntity().copy(isDeleted = true))
-                    } catch (e: Exception) {
-                        // ignore duplicate track insert
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e("MusicRepo", "Failed caching playlist tracks into Room DB", e)
-            }
+    override suspend fun getSpotifyPlaylistTracks(playlistId: String): List<Track> = withContext(Dispatchers.IO) {
+        cachedTracks(playlistId).ifEmpty {
+            syncRemotePlaylistInBackground(playlistId)
+            cachedTracks(playlistId)
         }
     }
 
@@ -1622,353 +1580,105 @@ class MusicRepositoryImpl @Inject constructor(
         }
     }
 
-    override suspend fun backgroundSyncSpotifyPlaylists() {
+    /** The user's own picture for a playlist; Spotify's may have changed there. */
+    private fun String.isOwnCover() = isNotBlank() && "scdn.co" !in this && "spotifycdn" !in this
+
+    override suspend fun backgroundSyncSpotifyPlaylists(): Unit = librarySync.withLock {
+        importOldLibrary()
         val userId = sessionManager.userId
         val deletedIds = getDeletedSpotifyPlaylistIds()
         try {
-            if (sessionManager.isSpotifyConnected.value) {
+            if (spotifyConnected) {
                 val accountId = sessionManager.activeSpotifyAccountId
                     ?: spotifyApi.getUserProfile().getOrNull()?.id?.also {
                         sessionManager.setActiveSpotifyAccountId(it)
                     }
-
                 val previousAccountId = prefs.getString("last_spotify_account_id", null)
-                if (!accountId.isNullOrBlank() && previousAccountId != null && accountId != previousAccountId) {
-                    // Linking a new Spotify account: overwrite local cache before populating new account's playlists
-                    clearSpotifyCache()
-                }
-                if (!accountId.isNullOrBlank()) {
+                if (!accountId.isNullOrBlank() && accountId != previousAccountId) {
+                    // Another account's playlists: only now do the cached ones have to go.
+                    if (previousAccountId != null) clearSpotifyCache()
                     prefs.edit().putString("last_spotify_account_id", accountId).apply()
                 }
 
-                val result = spotifyApi.getUserPlaylists()
-                if (result.isSuccess) {
-                    val playlists = result.getOrNull() ?: emptyList()
-                    val existingCache = loadSpotifyPlaylistsFromCache()
-
-                    val mappedPlaylists = playlists.map { dto ->
-                        val cachedCover = existingCache.find { it.id == dto.id }?.coverUrl
-                        Playlist(
-                            id = dto.id,
-                            title = dto.name,
-                            description = dto.description,
-                            coverUrl = cachedCover ?: dto.images.firstOrNull()?.url,
-                            ownerName = dto.owner?.displayName,
-                            trackCount = 0
-                        )
-                    }.filter { it.id !in deletedIds }
-
-                    // Overwrite local cache with the most recently linked Spotify account's playlists
-                    saveSpotifyPlaylistsToCache(mappedPlaylists)
-
-                    if (userId != null) {
-                        val existingRows = postgrest.from("spotify_playlists")
-                            .select { filter { eq("user_id", userId) } }
-                            .decodeList<SupabaseSpotifyPlaylistDto>()
-                        val existingMap = existingRows.associateBy { it.playlistId }
-
-                        val dtos = playlists.map {
-                            val existingImage = existingMap[it.id]?.displayCoverUrl
-                            SupabaseSpotifyPlaylistDto(
-                                userId = userId,
-                                playlistId = it.id,
-                                name = it.name,
-                                description = it.description,
-                                image = existingImage ?: it.images.firstOrNull()?.url,
-                                ownerName = it.owner?.displayName,
-                                trackCount = 0,
-                                spotifyAccountId = accountId
+                val playlists = spotifyApi.getUserPlaylists().getOrNull()?.filter { it.id !in deletedIds }.orEmpty()
+                if (playlists.isNotEmpty()) {
+                    val known = cachedPlaylistDao.getLibrary().associateBy { it.playlistId }
+                    cachedPlaylistDao.replaceLibrary(
+                        playlists.map { dto ->
+                            Playlist(
+                                id = dto.id,
+                                title = dto.name,
+                                description = dto.description,
+                                coverUrl = known[dto.id]?.coverUrl?.takeIf { it.isOwnCover() } ?: dto.images.firstOrNull()?.url,
+                                ownerName = dto.owner?.displayName,
+                                ownerId = dto.owner?.id,
+                                trackCount = known[dto.id]?.trackCount ?: 0
                             )
-                        }
-
-                        // Single-account persistence in Supabase: keep ONLY the most recently linked account's playlists
-                        val newIds = dtos.map { it.playlistId }.toSet()
-                        val idsToDelete = existingRows.map { it.playlistId }.filter { it !in newIds }
-                        if (idsToDelete.isNotEmpty()) {
-                            for (chunk in idsToDelete.chunked(50)) {
-                                postgrest.from("spotify_playlists").delete {
-                                    filter {
-                                        eq("user_id", userId)
-                                        isIn("playlist_id", chunk)
-                                    }
-                                }
-                            }
-                        }
-
-                        if (dtos.isNotEmpty()) {
-                            for (chunk in dtos.chunked(50)) {
-                                postgrest.from("spotify_playlists").upsert(chunk) {
-                                    onConflict = "user_id, playlist_id"
-                                }
-                            }
-                        }
-                    }
-                    _spotifyPlaylistsTrigger.tryEmit(Unit)
-                    return
+                        }.toLibrary()
+                    )
+                    if (userId != null) storeLibrary(userId, accountId, playlists)
+                    return@withLock
                 }
             }
 
-            // Disconnected from Spotify (or API fallback): preserve and sync stored playlists from Supabase
+            // Disconnected, or Spotify did not answer: the copy in Supabase
             if (userId != null) {
-                val storedRows = postgrest.from("spotify_playlists")
-                    .select { filter { eq("user_id", userId) } }
-                    .decodeList<SupabaseSpotifyPlaylistDto>()
-
-                val mapped = storedRows.map { dto ->
+                val known = cachedPlaylistDao.getLibrary().associateBy { it.playlistId }
+                val stored = playlistRemote.spotifyPlaylists(userId).filter { it.playlistId !in deletedIds }.map { dto ->
                     Playlist(
                         id = dto.playlistId,
                         title = dto.name,
                         description = dto.description,
-                        coverUrl = dto.displayCoverUrl?.takeIf { it.isNotBlank() },
+                        coverUrl = dto.displayCoverUrl,
                         ownerName = dto.ownerName,
-                        trackCount = dto.trackCount
+                        ownerId = known[dto.playlistId]?.ownerId,
+                        trackCount = dto.trackCount.takeIf { it > 0 } ?: known[dto.playlistId]?.trackCount ?: 0
                     )
-                }.distinctBy { it.id }.filter { it.id !in deletedIds }
-
-                if (mapped.isNotEmpty()) {
-                    saveSpotifyPlaylistsToCache(mapped)
-                    _spotifyPlaylistsTrigger.tryEmit(Unit)
+                }
+                // Supabase has no order of its own, so the one Spotify gave stays.
+                val order = known.keys.withIndex().associate { it.value to it.index }
+                if (stored.isNotEmpty()) {
+                    cachedPlaylistDao.replaceLibrary(stored.sortedBy { order[it.id] ?: Int.MAX_VALUE }.toLibrary())
                 }
             }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.e("SpotifySync", "Error syncing playlists", e)
         }
     }
-    
-    override suspend fun backgroundSyncSpotifyPlaylistTracks(playlistId: String): Result<Unit> = runCatching {
-        val userId = sessionManager.userId ?: return@runCatching
-        try {
-            val result = spotifyApi.getPlaylistTracks(playlistId)
-            if (result.isSuccess) {
-                val items = result.getOrNull() ?: emptyList()
-                Log.d("SpotifySync", "API returned ${items.size} items for playlist $playlistId")
-                
-                val parsed = items.mapNotNull { item ->
-                    if (item.track == null && item.item == null) {
-                        Log.d("SpotifySync", "Item track and item are both null!")
-                        return@mapNotNull null
-                    }
-                    val t = item.track ?: item.item ?: return@mapNotNull null
-                    if (t.id == null) {
-                        Log.d("SpotifySync", "Track ${t.name} has no ID (likely local), skipping.")
-                        return@mapNotNull null
-                    }
-                    t
-                }.distinctBy { it.id!! }
-                
-                if (parsed.isEmpty()) {
-                    Log.d("SpotifySync", "Parsed tracks is empty. Skipping sync to avoid erasing existing tracks.")
-                    return@runCatching
-                }
 
-                // Update per-playlist local cache immediately
-                val freshTracksList = parsed.map { t ->
-                    Track(
-                        id = t.id!!,
-                        title = t.name,
-                        artist = t.artists.firstOrNull()?.name ?: "Unknown",
-                        album = t.album?.name ?: "Unknown",
-                        albumImageUrl = t.album?.images?.maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }?.url ?: t.album?.images?.firstOrNull()?.url ?: "",
-                        durationMs = t.durationMs
-                    )
-                }
-                saveSpotifyPlaylistTracksToCache(playlistId, freshTracksList)
-
-                val existingTracks = postgrest.from("spotify_playlist_tracks")
-                    .select {
-                        filter {
-                            eq("user_id", userId)
-                            eq("playlist_id", playlistId)
-                        }
-                    }
-                    .decodeList<SupabaseSpotifyPlaylistTrackDto>()
-                    
-                val existingMap = existingTracks.associateBy({ it.spotifyTrackId }, { it.position })
-                
-                val newIdsSet = mutableSetOf<String>()
-                val rowsToUpsert = mutableListOf<SupabaseSpotifyPlaylistTrackDto>()
-                
-                for ((i, t) in parsed.withIndex()) {
-                    val trackId = t.id!!
-                    newIdsSet.add(trackId)
-                    
-                    val existingPos = existingMap[trackId]
-                    if (existingPos == null || existingPos != i) {
-                        rowsToUpsert.add(
-                            SupabaseSpotifyPlaylistTrackDto(
-                                userId = userId,
-                                playlistId = playlistId,
-                                spotifyTrackId = trackId,
-                                title = t.name,
-                                artist = t.artists.firstOrNull()?.name ?: "Unknown",
-                                album = t.album?.name ?: "Unknown",
-                                coverUrl = t.album?.images?.maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }?.url ?: t.album?.images?.firstOrNull()?.url ?: "",
-                                durationMs = t.durationMs,
-                                position = i
-                            )
-                        )
-                    }
-                }
-                
-                val idsToDelete = existingMap.keys.filter { !newIdsSet.contains(it) }
-                
-                if (idsToDelete.isNotEmpty()) {
-                    for (chunk in idsToDelete.chunked(50)) {
-                        postgrest.from("spotify_playlist_tracks").delete {
-                            filter {
-                                eq("user_id", userId)
-                                eq("playlist_id", playlistId)
-                                isIn("spotify_track_id", chunk)
-                            }
-                        }
-                    }
-                }
-                
-                if (rowsToUpsert.isNotEmpty()) {
-                    for (chunk in rowsToUpsert.chunked(50)) {
-                        postgrest.from("spotify_playlist_tracks").upsert(chunk) {
-                            onConflict = "user_id, playlist_id, spotify_track_id"
-                        }
-                    }
-                }
-            }
-        } catch (e: Exception) {
-            Log.e("SpotifySync", "Error syncing tracks for $playlistId", e)
-            throw e
+    /** Supabase keeps the library of the account that was linked last; only what differs is written. */
+    private suspend fun storeLibrary(userId: String, accountId: String?, playlists: List<SpotifyPlaylistDto>) {
+        val stored = playlistRemote.spotifyPlaylists(userId).associateBy { it.playlistId }
+        val rows = playlists.map { playlist ->
+            SupabaseSpotifyPlaylistDto(
+                userId = userId,
+                playlistId = playlist.id,
+                name = playlist.name,
+                description = playlist.description,
+                image = stored[playlist.id]?.displayCoverUrl?.takeIf { it.isOwnCover() } ?: playlist.images.firstOrNull()?.url,
+                ownerName = playlist.owner?.displayName,
+                spotifyAccountId = accountId
+            )
         }
+        val ids = rows.map { it.playlistId }.toSet()
+        playlistRemote.deleteSpotifyPlaylists(userId, stored.keys - ids)
+        playlistRemote.saveSpotifyPlaylists(rows.filter { row ->
+            val old = stored[row.playlistId]
+            old == null || row != SupabaseSpotifyPlaylistDto(
+                userId = userId, playlistId = old.playlistId, name = old.name, description = old.description, image = old.image,
+                ownerName = old.ownerName, spotifyAccountId = old.spotifyAccountId
+            )
+        })
     }
 
-    override suspend fun forceRefreshSpotifyPlaylist(playlistId: String): Result<Pair<Playlist?, List<Track>>> = runCatching {
-        var freshPlaylist: Playlist? = null
-        val freshTracks = mutableListOf<Track>()
-        val userId = sessionManager.userId
-
-        // 1. Fetch from Supabase for this specific playlist ID
-        if (userId != null) {
-            try {
-                val playlistDtos = postgrest.from("spotify_playlists")
-                    .select {
-                        filter {
-                            eq("user_id", userId)
-                            eq("playlist_id", playlistId)
-                        }
-                    }
-                    .decodeList<SupabaseSpotifyPlaylistDto>()
-                
-                val spDto = playlistDtos.firstOrNull()
-                if (spDto != null) {
-                    freshPlaylist = Playlist(
-                        id = spDto.playlistId,
-                        title = spDto.name,
-                        description = spDto.description,
-                        coverUrl = (spDto.displayCoverUrl ?: spDto.image)?.takeIf { it.isNotBlank() },
-                        ownerName = spDto.ownerName,
-                        trackCount = spDto.trackCount
-                    )
-                }
-
-                val trackDtos = postgrest.from("spotify_playlist_tracks")
-                    .select {
-                        filter {
-                            eq("user_id", userId)
-                            eq("playlist_id", playlistId)
-                        }
-                    }
-                    .decodeList<SupabaseSpotifyPlaylistTrackDto>()
-                
-                if (trackDtos.isNotEmpty()) {
-                    val supabaseTracks = trackDtos.sortedBy { it.position }.map { dto ->
-                        Track(
-                            id = dto.spotifyTrackId,
-                            title = dto.title,
-                            artist = dto.artist,
-                            album = dto.album,
-                            albumImageUrl = dto.coverUrl,
-                            durationMs = dto.durationMs
-                        )
-                    }
-                    freshTracks.clear()
-                    freshTracks.addAll(supabaseTracks)
-                    saveSpotifyPlaylistTracksToCache(playlistId, supabaseTracks)
-                }
-            } catch (e: Exception) {
-                Log.e("MusicRepo", "Failed fetching per-playlist data from Supabase for $playlistId", e)
-            }
+    override suspend fun forceRefreshSpotifyPlaylist(playlistId: String): Boolean = withContext(Dispatchers.IO) {
+        coroutineScope {
+            // Name and cover come with the library.
+            val library = async { backgroundSyncSpotifyPlaylists() }
+            refreshSpotifyTracks(playlistId).also { library.await() }
         }
-
-        // 2. Sync directly with Spotify API for this specific playlist ID
-        if (sessionManager.isSpotifyConnected.value) {
-            try {
-                val apiResult = spotifyApi.getPlaylistTracks(playlistId)
-                if (apiResult.isSuccess) {
-                    val items = apiResult.getOrNull() ?: emptyList()
-                    val spotifyTracks = items.mapNotNull { item ->
-                        val t = item.track ?: item.item ?: return@mapNotNull null
-                        val id = t.id ?: return@mapNotNull null
-                        Track(
-                            id = id,
-                            title = t.name,
-                            artist = t.artists.firstOrNull()?.name ?: "Unknown",
-                            album = t.album?.name ?: "Unknown",
-                            albumImageUrl = t.album?.images?.maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }?.url ?: t.album?.images?.firstOrNull()?.url ?: "",
-                            durationMs = t.durationMs
-                        )
-                    }.distinctBy { it.id }
-
-                    if (spotifyTracks.isNotEmpty()) {
-                        freshTracks.clear()
-                        freshTracks.addAll(spotifyTracks)
-                        saveSpotifyPlaylistTracksToCache(playlistId, spotifyTracks)
-                        backgroundSyncSpotifyPlaylistTracks(playlistId)
-                    }
-
-                    // Also fetch fresh playlist metadata (name, cover, description) from Spotify
-                    try {
-                        val playlistsResult = spotifyApi.getUserPlaylists()
-                        if (playlistsResult.isSuccess) {
-                            val sp = playlistsResult.getOrNull()?.find { it.id == playlistId }
-                            if (sp != null) {
-                                freshPlaylist = Playlist(
-                                    id = sp.id,
-                                    title = sp.name,
-                                    description = sp.description,
-                                    coverUrl = sp.images.maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }?.url ?: sp.images.firstOrNull()?.url,
-                                    ownerName = sp.owner?.displayName ?: "Spotify",
-                                    trackCount = spotifyTracks.size.takeIf { it > 0 } ?: freshTracks.size
-                                )
-                            }
-                        }
-                    } catch (e: Exception) {
-                        // ignore metadata refresh failure
-                    }
-                }
-            } catch (e: Exception) {
-                Log.e("MusicRepo", "Failed syncing per-playlist with Spotify API for $playlistId", e)
-            }
-        }
-
-        // 3. Update single playlist entry in _cachedSpotifyPlaylists memory & disk cache
-        if (freshPlaylist != null || freshTracks.isNotEmpty()) {
-            val currentCache = _cachedSpotifyPlaylists.value.toMutableList()
-            val index = currentCache.indexOfFirst { it.id == playlistId }
-            val updatedPlaylist = Playlist(
-                id = playlistId,
-                title = freshPlaylist?.title ?: currentCache.getOrNull(index)?.title ?: "Playlist",
-                description = freshPlaylist?.description ?: currentCache.getOrNull(index)?.description,
-                coverUrl = freshPlaylist?.coverUrl ?: currentCache.getOrNull(index)?.coverUrl,
-                ownerName = freshPlaylist?.ownerName ?: currentCache.getOrNull(index)?.ownerName ?: "Spotify",
-                trackCount = freshTracks.size.takeIf { it > 0 } ?: freshPlaylist?.trackCount ?: currentCache.getOrNull(index)?.trackCount ?: 0
-            )
-
-            if (index != -1) {
-                currentCache[index] = updatedPlaylist
-            } else {
-                currentCache.add(updatedPlaylist)
-            }
-            saveSpotifyPlaylistsToCache(currentCache)
-        }
-
-        Pair(freshPlaylist, freshTracks)
     }
 
     private suspend fun spotifyAlbum(title: String, artist: String): com.vibevault.app.domain.model.AlbumDetails? {

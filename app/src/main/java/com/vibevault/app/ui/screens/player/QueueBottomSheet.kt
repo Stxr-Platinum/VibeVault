@@ -3,10 +3,10 @@ package com.vibevault.app.ui.screens.player
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListState
@@ -15,6 +15,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.QueueMusic
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.DragHandle
@@ -23,11 +24,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.scale
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.AwaitPointerEventScope
 import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.PointerInputChange
 import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
@@ -43,79 +46,99 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
 import coil.compose.AsyncImage
 import com.vibevault.app.domain.model.Track
-import com.vibevault.app.ui.components.FloatingFrostedBottomSheet
 import com.vibevault.app.ui.haptics.Haptic
 import com.vibevault.app.ui.haptics.rememberHaptics
+import com.vibevault.app.ui.obsidian.LiquidPopup
+import com.vibevault.app.ui.obsidian.LiquidPopupState
 import com.vibevault.app.ui.theme.rememberReduceMotion
+import dev.chrisbanes.haze.HazeState
+import kotlin.math.abs
 import kotlinx.coroutines.delay
-import java.util.Locale
 
 private const val UPCOMING_ROW = "upcoming"
 private const val QUEUE_SETTLE_MS = 300L
-private val HandleWidth = 48.dp
-private val LiftedRowFill = Color(0xFF2A2A2E)
+private const val PICK_UP_MS = 95L
+private const val SWIPE_AWAY_FRACTION = 0.28f
+private val ListInset = 6.dp
+private val RowInset = 4.dp
+private val HandleSize = 52.dp
+private val RowShape = RoundedCornerShape(12.dp)
+private val Muted = Color(0xFF9CA3AF)
+private val Faint = Color(0xFF6B7280)
+private val RemoveRed = Color(0xFFDC2626)
+private val RemoveText = Color(0xFFFCA5A5)
 
 /** [onMoveTrack] takes full-queue (from, to) indices. Without it the rows have no drag handle. */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun QueueBottomSheet(
+    visible: Boolean,
+    popup: LiquidPopupState,
+    hazeState: HazeState,
     queue: List<Track>,
     currentIndex: Int,
+    isPlaying: Boolean,
     onDismiss: () -> Unit,
-    onTrackClick: (Track) -> Unit,
+    onTrackIndexClick: (Int) -> Unit,
     onRemoveTrack: (Int) -> Unit,
-    onTrackIndexClick: ((Int) -> Unit)? = null,
     onMoveTrack: ((Int, Int) -> Unit)? = null
 ) {
-    FloatingFrostedBottomSheet(
+    LiquidPopup(
+        visible = visible,
+        state = popup,
+        name = "Queue",
+        hazeState = hazeState,
         onDismissRequest = onDismiss,
-        modifier = Modifier.fillMaxHeight(0.85f)
+        triggerIcon = {
+            Icon(Icons.AutoMirrored.Rounded.QueueMusic, contentDescription = null, tint = Color.White, modifier = Modifier.size(22.dp))
+        },
+        modifier = Modifier.fillMaxWidth(0.9f).fillMaxHeight(0.85f)
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 20.dp, end = 12.dp, bottom = 10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Column(modifier = Modifier.weight(1f)) {
                 Text(
                     text = "Queue",
-                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold),
+                    style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Black, fontSize = 22.sp),
                     color = Color.White,
                     modifier = Modifier.semantics { heading() }
                 )
                 Text(
-                    text = if (queue.size == 1) "1 track" else "${queue.size} tracks",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = Color.White.copy(alpha = 0.6f)
+                    text = if (queue.size == 1) "1 track in queue" else "${queue.size} tracks in queue",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = Muted
                 )
             }
             IconButton(onClick = onDismiss) {
                 Box(
                     modifier = Modifier
                         .size(34.dp)
-                        .background(Color.White.copy(alpha = 0.12f), CircleShape),
+                        .background(Color.White.copy(alpha = 0.09f), CircleShape),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
                         Icons.Rounded.Close,
                         contentDescription = "Close",
-                        tint = Color.White,
-                        modifier = Modifier.size(20.dp)
+                        tint = Color(0xFFD1D5DB),
+                        modifier = Modifier.size(18.dp)
                     )
                 }
             }
         }
-        HorizontalDivider(color = Color.White.copy(alpha = 0.1f))
+        Spacer(Modifier.height(10.dp))
+        HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
+        Spacer(Modifier.height(10.dp))
         QueueList(
             queue = queue,
             playingIndex = if (currentIndex in queue.indices) currentIndex else -1,
+            isPlaying = isPlaying,
             onPlay = { index ->
-                if (onTrackIndexClick != null) onTrackIndexClick(index) else onTrackClick(queue[index])
+                onTrackIndexClick(index)
+                onDismiss()
             },
+            onPlayingClick = onDismiss,
             onRemove = onRemoveTrack,
             onMove = onMoveTrack,
             modifier = Modifier.weight(1f)
@@ -136,7 +159,9 @@ private class QueueDrag {
 private fun QueueList(
     queue: List<Track>,
     playingIndex: Int,
+    isPlaying: Boolean,
     onPlay: (Int) -> Unit,
+    onPlayingClick: () -> Unit,
     onRemove: (Int) -> Unit,
     onMove: ((Int, Int) -> Unit)?,
     modifier: Modifier = Modifier
@@ -198,20 +223,19 @@ private fun QueueList(
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false)
             val fromStart = if (layoutDirection == LayoutDirection.Ltr) down.position.x else size.width - down.position.x
-            if (fromStart > HandleWidth.toPx()) return@awaitEachGesture
-            val held = awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
+            if (fromStart > (ListInset + RowInset + HandleSize).toPx() || !awaitPickUp(down)) return@awaitEachGesture
             val row = listState.upcomingRows()
-                .firstOrNull { held.position.y >= it.top && held.position.y < it.top + it.height }
+                .firstOrNull { down.position.y >= it.top && down.position.y < it.top + it.height }
                 ?: return@awaitEachGesture
             drag.order = liveShown
-            drag.pointerY = held.position.y
-            drag.grabOffset = held.position.y - row.top
+            drag.pointerY = down.position.y
+            drag.grabOffset = down.position.y - row.top
             drag.rowHeight = row.height
             drag.key = row.key
             haptics.play(Haptic.Select)
             try {
                 while (true) {
-                    // Initial pass, so the list, the row's swipe and the sheet never see the drag.
+                    // Initial pass, so the list and the row's swipe never see the drag.
                     val event = awaitPointerEvent(PointerEventPass.Initial)
                     val change = event.changes.firstOrNull { it.id == down.id } ?: break
                     val released = change.changedToUp()
@@ -234,13 +258,13 @@ private fun QueueList(
         modifier = modifier
             .fillMaxWidth()
             .then(dragGesture),
-        contentPadding = PaddingValues(bottom = 24.dp),
+        contentPadding = PaddingValues(start = ListInset, end = ListInset, bottom = 4.dp),
         userScrollEnabled = drag.key == null
     ) {
         queue.getOrNull(playingIndex)?.let { track ->
             item(key = "now_playing") {
-                QueueSectionHeader(title = "Now Playing")
-                NowPlayingCard(track)
+                QueueSectionHeader(title = "Now Playing", color = MaterialTheme.colorScheme.primary)
+                NowPlayingCard(track, isPlaying, onPlayingClick)
             }
         }
 
@@ -258,7 +282,7 @@ private fun QueueList(
             item(key = "next_up_empty") {
                 Text(
                     text = "No upcoming tracks",
-                    color = Color.White.copy(alpha = 0.6f),
+                    color = Muted,
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(vertical = 20.dp),
@@ -299,20 +323,48 @@ private fun QueueList(
 
         if (playingIndex > 0) {
             item(key = "header_previously_played") {
-                QueueSectionHeader(title = "Previously Played")
+                QueueSectionHeader(title = "Previously Played", color = Faint)
             }
             items(keys.take(playingIndex), key = { it }) { key ->
-                QueueTrackRow(
-                    track = trackByKey.getValue(key),
+                Row(
                     modifier = Modifier
-                        .alpha(0.55f)
+                        .fillMaxWidth()
+                        .padding(vertical = 4.dp)
+                        .clip(RowShape)
                         .clickable { withIndex(key, onPlay) }
-                        .padding(start = 20.dp)
-                )
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${keys.indexOf(key) + 1}",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        color = Color(0xFF4B5563),
+                        modifier = Modifier.widthIn(min = 24.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    QueueTrack(trackByKey.getValue(key), modifier = Modifier.weight(1f))
+                }
             }
         }
     }
 }
+
+/** True once the handle is held for a moment or pulled up or down; false for a tap or a sideways swipe. */
+private suspend fun AwaitPointerEventScope.awaitPickUp(down: PointerInputChange): Boolean =
+    withTimeoutOrNull(PICK_UP_MS) {
+        var pickedUp: Boolean? = null
+        while (pickedUp == null) {
+            val change = awaitPointerEvent(PointerEventPass.Initial).changes.firstOrNull { it.id == down.id }
+            val moved = if (change != null && change.pressed) change.position - down.position else null
+            if (moved == null) {
+                pickedUp = false
+            } else if (maxOf(abs(moved.x), abs(moved.y)) > viewConfiguration.touchSlop * 0.4f) {
+                pickedUp = abs(moved.y) >= abs(moved.x)
+                if (pickedUp) change?.consume()
+            }
+        }
+        pickedUp
+    } ?: true
 
 private fun LazyListState.upcomingRows(): List<QueueRowBounds> =
     layoutInfo.visibleItemsInfo
@@ -332,51 +384,54 @@ private fun LazyListState.scrollAtEdge(delta: Float, order: List<String>) {
 }
 
 @Composable
-private fun QueueSectionHeader(title: String, hint: String? = null) {
+private fun QueueSectionHeader(title: String, color: Color = Muted, hint: String? = null) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(start = 20.dp, end = 20.dp, top = 18.dp, bottom = 8.dp),
+            .padding(start = 6.dp, end = 6.dp, top = 12.dp, bottom = 6.dp),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
             text = title,
-            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-            color = Color.White,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp),
+            color = color,
             modifier = Modifier.semantics { heading() }
         )
         if (hint != null) {
             Text(
                 text = hint,
-                style = MaterialTheme.typography.labelMedium,
-                color = Color.White.copy(alpha = 0.5f)
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                color = Faint
             )
         }
     }
 }
 
 @Composable
-private fun NowPlayingCard(track: Track) {
+private fun NowPlayingCard(track: Track, isPlaying: Boolean, onClick: () -> Unit) {
+    val primary = MaterialTheme.colorScheme.primary
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(Color.White.copy(alpha = 0.1f))
-            .padding(12.dp),
+            .padding(vertical = 4.dp)
+            .clip(RowShape)
+            .background(primary.copy(alpha = 0.08f))
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Icon(
-            Icons.Rounded.MusicNote,
-            contentDescription = null,
-            tint = MaterialTheme.colorScheme.primary,
-            modifier = Modifier.size(22.dp)
-        )
+        Icon(Icons.Rounded.MusicNote, contentDescription = null, tint = primary, modifier = Modifier.size(20.dp))
         Spacer(Modifier.width(12.dp))
-        QueueArtwork(track)
-        Spacer(Modifier.width(14.dp))
-        QueueTrackText(track, titleColor = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+        QueueTrack(track, active = true, modifier = Modifier.weight(1f))
+        if (isPlaying) {
+            Spacer(Modifier.width(8.dp))
+            Text(
+                text = "Playing",
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = primary
+            )
+        }
     }
 }
 
@@ -396,9 +451,11 @@ private fun UpcomingRow(
     val density = LocalDensity.current
     // Not saveable: a restored "swiped away" state would remove the row again.
     val swipe = remember {
-        SwipeToDismissBoxState(SwipeToDismissBoxValue.Settled, density, positionalThreshold = { it * 0.4f })
+        SwipeToDismissBoxState(SwipeToDismissBoxValue.Settled, density, positionalThreshold = { it * SWIPE_AWAY_FRACTION })
     }
     val swiping by remember { derivedStateOf { swipe.dismissDirection != SwipeToDismissBoxValue.Settled } }
+    val willRemove by remember { derivedStateOf { swipe.targetValue != SwipeToDismissBoxValue.Settled } }
+    val primary = MaterialTheme.colorScheme.primary
     LaunchedEffect(swipe.currentValue) {
         if (swipe.currentValue == SwipeToDismissBoxValue.Settled) return@LaunchedEffect
         onRemove()
@@ -409,20 +466,21 @@ private fun UpcomingRow(
 
     SwipeToDismissBox(
         state = swipe,
-        modifier = modifier,
+        modifier = modifier.padding(vertical = 4.dp),
         enableDismissFromEndToStart = false,
         backgroundContent = {
             if (swiping) {
                 Row(
                     modifier = Modifier
                         .fillMaxSize()
-                        .background(Color(0xFFD93A3A))
+                        .graphicsLayer { alpha = (abs(swipe.requireOffset()) / 48.dp.toPx()).coerceAtMost(1f) }
+                        .background(RemoveRed.copy(alpha = if (willRemove) 0.42f else 0.24f), RowShape)
                         .padding(horizontal = 20.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Rounded.Delete, contentDescription = null, tint = Color.White)
+                    Icon(Icons.Rounded.Delete, contentDescription = null, tint = RemoveText)
                     Spacer(Modifier.width(10.dp))
-                    Text("Remove", color = Color.White, fontWeight = FontWeight.SemiBold)
+                    Text("Remove", color = RemoveText, fontWeight = FontWeight.SemiBold)
                 }
             }
         }
@@ -430,22 +488,35 @@ private fun UpcomingRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(if (lifted || swiping) LiftedRowFill else Color.Transparent),
+                .then(
+                    if (lifted) {
+                        Modifier
+                            .scale(1.012f)
+                            .background(primary.copy(alpha = 0.24f), RowShape)
+                            .border(1.dp, primary.copy(alpha = 0.55f), RowShape)
+                    } else {
+                        Modifier
+                    }
+                )
+                .padding(start = if (movable) RowInset else 12.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             if (movable) {
-                Box(Modifier.size(HandleWidth), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(HandleSize), contentAlignment = Alignment.Center) {
                     Icon(
                         Icons.Rounded.DragHandle,
                         contentDescription = null,
-                        tint = Color.White.copy(alpha = 0.5f)
+                        tint = if (lifted) primary else Muted,
+                        modifier = Modifier.size(24.dp)
                     )
                 }
+                Spacer(Modifier.width(4.dp))
             }
-            QueueTrackRow(
+            QueueTrack(
                 track = track,
                 modifier = Modifier
                     .weight(1f)
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable(onClick = onClick)
                     .semantics {
                         customActions = buildList {
@@ -455,68 +526,41 @@ private fun UpcomingRow(
                             action("Remove from queue", onRemove)
                         }
                     }
-                    .padding(start = if (movable) 0.dp else 20.dp)
+                    .padding(vertical = 2.dp)
             )
         }
     }
 }
 
 @Composable
-private fun QueueTrackRow(track: Track, modifier: Modifier = Modifier) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(top = 9.dp, bottom = 9.dp, end = 20.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        QueueArtwork(track)
-        Spacer(Modifier.width(14.dp))
-        QueueTrackText(track, titleColor = Color.White, modifier = Modifier.weight(1f))
-        Spacer(Modifier.width(12.dp))
-        Text(
-            text = formatDuration(track.durationMs),
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color.White.copy(alpha = 0.6f)
+private fun QueueTrack(track: Track, modifier: Modifier = Modifier, active: Boolean = false) {
+    Row(modifier = modifier, verticalAlignment = Alignment.CenterVertically) {
+        AsyncImage(
+            model = track.albumImageUrl,
+            contentDescription = null,
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(6.dp))
+                .background(Color(0xFF1E212E)),
+            contentScale = ContentScale.Crop
         )
+        Spacer(Modifier.width(16.dp))
+        Column(modifier = Modifier.weight(1f)) {
+            Text(
+                text = track.title,
+                style = MaterialTheme.typography.bodyLarge.copy(fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold),
+                color = if (active) MaterialTheme.colorScheme.primary else Color.White,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(Modifier.height(2.dp))
+            Text(
+                text = track.artist,
+                style = MaterialTheme.typography.bodyMedium,
+                color = Muted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
-}
-
-@Composable
-private fun QueueArtwork(track: Track) {
-    AsyncImage(
-        model = track.albumImageUrl,
-        contentDescription = null,
-        modifier = Modifier
-            .size(46.dp)
-            .clip(RoundedCornerShape(8.dp)),
-        contentScale = ContentScale.Crop
-    )
-}
-
-@Composable
-private fun QueueTrackText(track: Track, titleColor: Color, modifier: Modifier = Modifier) {
-    Column(modifier = modifier) {
-        Text(
-            text = track.title,
-            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
-            color = titleColor,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        Text(
-            text = track.artist,
-            style = MaterialTheme.typography.bodyMedium,
-            color = Color.White.copy(alpha = 0.6f),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-    }
-}
-
-private fun formatDuration(ms: Long): String {
-    if (ms <= 0L) return "0:00"
-    val totalSeconds = ms / 1000
-    val minutes = totalSeconds / 60
-    val seconds = totalSeconds % 60
-    return String.format(Locale.US, "%d:%02d", minutes, seconds)
 }

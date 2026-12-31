@@ -8,6 +8,7 @@ import coil.Coil
 import coil.request.ImageRequest
 import com.vibevault.app.core.session.SessionManager
 import com.vibevault.app.data.local.entity.PlaylistEntity
+import com.vibevault.app.data.spotify.isSpotifyId
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.domain.repository.MusicRepository
 import com.vibevault.app.player.media.StreamResolver
@@ -121,7 +122,7 @@ class PlaylistViewModel @Inject constructor(
         )
     }
 
-    /** The sync reports nothing, so its result is read back from Room; cached tracks always count as success. */
+    /** Cached tracks always count as success; so does an empty playlist when its source said so. */
     private suspend fun syncWithRetries() {
         var retryDelayMs = FIRST_RETRY_DELAY_MS
         repeat(LOAD_ATTEMPTS) { attempt ->
@@ -129,15 +130,10 @@ class PlaylistViewModel @Inject constructor(
                 delay(retryDelayMs)
                 retryDelayMs *= 2
             }
-            if (!playlistId.startsWith("album:") && _tracks.value.isEmpty()) {
-                // Warms Room from the legacy/Spotify cache
-                showTracks(musicRepository.getSpotifyPlaylistTracks(playlistId))
-            }
-            musicRepository.syncRemotePlaylistInBackground(playlistId)
+            val synced = musicRepository.syncRemotePlaylistInBackground(playlistId)
 
             showTracks(musicRepository.observeCachedPlaylistTracks(playlistId).first().ifEmpty { _tracks.value })
-            val knownEmpty = musicRepository.observeCachedPlaylistMeta(playlistId).first()?.trackCount == 0
-            if (_tracks.value.isNotEmpty() || knownEmpty) {
+            if (_tracks.value.isNotEmpty() || (synced && !playlistId.startsWith("album:"))) {
                 _isLoading.value = false
                 return
             }
@@ -193,6 +189,8 @@ class PlaylistViewModel @Inject constructor(
     fun removeTrack(trackId: String) {
         viewModelScope.launch {
             musicRepository.removeTrackFromPlaylist(playlistId, trackId)
+            // An emptied playlist is not shown by the Room observer.
+            _tracks.update { tracks -> tracks.filterNot { it.id == trackId } }
         }
     }
 
@@ -203,37 +201,13 @@ class PlaylistViewModel @Inject constructor(
         viewModelScope.launch {
             _isRefreshing.value = true
             try {
-                // Check if this is a Spotify playlist (not local, not album)
-                if (!playlistId.startsWith("album:")) {
-                    val localPlaylist = musicRepository.getPlaylist(playlistId)
-                    if (localPlaylist != null) {
-                        musicRepository.syncRemotePlaylistInBackground(playlistId)
-                        showTracks(musicRepository.getPlaylistTracks(playlistId).first())
-                    } else {
-                        // Spotify playlist - instantly fetch fresh data from Supabase & sync directly with Spotify API for this playlist
-                        val syncResult = musicRepository.forceRefreshSpotifyPlaylist(playlistId)
-                        syncResult.onSuccess { (freshPlaylist, freshTracks) ->
-                            if (freshTracks.isNotEmpty()) {
-                                showTracks(freshTracks)
-                            }
-                            if (freshPlaylist != null) {
-                                _playlist.value = PlaylistEntity(
-                                    id = freshPlaylist.id,
-                                    title = freshPlaylist.title,
-                                    ownerName = freshPlaylist.ownerName ?: "Spotify",
-                                    createdAt = 0L,
-                                    trackCount = freshPlaylist.trackCount.takeIf { it > 0 } ?: freshTracks.size,
-                                    coverUrl = freshPlaylist.coverUrl?.takeIf { it.isNotBlank() }
-                                )
-                            }
-                        }.onFailure { e ->
-                            Log.e("PlaylistVM", "Failed to refresh Spotify playlist $playlistId", e)
-                            if (_tracks.value.isEmpty()) _errorMessage.value = LOAD_ERROR
-                        }
-                    }
-                } else {
-                    // Album - reload
+                if (playlistId.startsWith("album:")) {
                     loadPlaylist()
+                } else {
+                    // Room's observers show what comes in.
+                    val synced = if (isSpotifyId(playlistId)) musicRepository.forceRefreshSpotifyPlaylist(playlistId)
+                    else musicRepository.syncRemotePlaylistInBackground(playlistId)
+                    if (!synced && _tracks.value.isEmpty()) _errorMessage.value = LOAD_ERROR
                 }
             } catch (e: CancellationException) {
                 throw e
@@ -253,9 +227,7 @@ class PlaylistViewModel @Inject constructor(
 
     fun addAlbumToPlaylist(targetPlaylistId: String) {
         viewModelScope.launch {
-            _tracks.value.forEach { track ->
-                musicRepository.addTrackToPlaylist(targetPlaylistId, track.id)
-            }
+            musicRepository.addTracksToPlaylist(targetPlaylistId, _tracks.value)
         }
     }
 }

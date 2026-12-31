@@ -7,6 +7,7 @@ package com.vibevault.app.player.media
 
 private const val STREAM_KEY_PREFIX = "vibevault:stream:"
 private const val EXPIRY_MARGIN_MS = 30_000L
+private val SIZE_PARAM = Regex("[?&]maxBitRate=\\d+")
 private val EXPIRE_PARAM = Regex("[?&/]expire[=/](\\d+)")
 
 /** The one key for a track's cached URL and cached bytes. Accepts raw ids, "track/<id>", URLs and existing keys. */
@@ -28,7 +29,8 @@ internal fun streamSourceTag(url: String): String {
         val params = query.split('&').associate { it.substringBefore('=') to it.substringAfter('=', "") }
         return "yt:${params["itag"]}:${params["clen"] ?: params["lmt"]}"
     }
-    return url.substringBefore('?').substringAfter("://").substringAfter('/')
+    // A Subsonic server has one address for a song and names the wanted size in the query.
+    return url.substringBefore('?').substringAfter("://").substringAfter('/') + SIZE_PARAM.find(url)?.value.orEmpty()
 }
 
 internal data class CachedStreamUrl(
@@ -109,6 +111,17 @@ internal class StreamUrlCache(
         synchronized(entries) {
             entries.remove(key)
             advanceGeneration(key)
+        }
+    }
+
+    /** Forgets every URL but [exceptId]'s. */
+    fun invalidateAll(exceptId: String?) {
+        val except = exceptId?.let(::streamCacheKey)
+        synchronized(entries) {
+            for (key in entries.keys - except) {
+                entries.remove(key)
+                advanceGeneration(key.orEmpty())
+            }
         }
     }
 

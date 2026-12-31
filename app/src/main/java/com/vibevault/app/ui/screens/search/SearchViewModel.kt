@@ -21,7 +21,8 @@ import javax.inject.Inject
 class SearchViewModel @Inject constructor(
     @ApplicationContext private val context: Context,
     private val musicRepository: MusicRepository,
-    private val searchCacheDao: SearchCacheDao
+    private val searchCacheDao: SearchCacheDao,
+    val searchHistory: SearchHistoryManager
 ) : ViewModel() {
 
     private val gson = Gson()
