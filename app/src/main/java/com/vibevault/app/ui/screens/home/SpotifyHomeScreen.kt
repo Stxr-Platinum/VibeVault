@@ -1,5 +1,7 @@
 package com.vibevault.app.ui.screens.home
 
+import androidx.compose.material.icons.rounded.Upgrade
+import com.vibevault.app.ui.components.UpdateButton
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
@@ -550,6 +552,9 @@ fun SpotifyHomeScreen(
                 collapse = rememberTopBarCollapse(listState, 24.dp),
             ) {
                 val controlSize = LocalBarControlSize.current
+                UpdateButton { description, onClick ->
+                    ImmersiveBarAction(Icons.Rounded.Upgrade, description, onClick, tint = MaterialTheme.colorScheme.primary)
+                }
                 ImmersiveBarAction(
                     painter = painterResource(R.drawable.group),
                     contentDescription = "Friends",

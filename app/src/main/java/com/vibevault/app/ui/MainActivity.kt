@@ -110,6 +110,7 @@ import com.vibevault.app.constants.DynamicThemeKey
 import com.vibevault.app.constants.EnableHighRefreshRateKey
 import android.os.Build
 import com.vibevault.app.utils.rememberPreference
+import com.vibevault.app.ui.components.UpdateNotice
 import com.vibevault.app.ui.theme.VibeVaultTheme
 import com.vibevault.app.ui.theme.extractThemeColor
 import com.vibevault.app.ui.viewmodel.MainViewModel
@@ -545,6 +546,7 @@ class MainActivity : ComponentActivity() {
                             }
                         }
                         SpotifyWebPlayer(playerViewModel)
+                        UpdateNotice(onUpdateScreen = currentRoute == Screen.CheckUpdate.route)
                         }
                     }
                 }

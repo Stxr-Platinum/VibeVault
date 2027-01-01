@@ -100,4 +100,12 @@ class SourceRegistryTest {
         store.edit { it[com.vibevault.app.constants.AddonSourcesKey] = "not json" }
         assertEquals(listOf(JIOSAAVN_SOURCE, YOUTUBE_SOURCE), ids())
     }
+
+    @Test fun `song details name the source the audio came from`() {
+        val sources = listOf(SourceConfig(id = "a", label = "My Server"))
+        assertEquals("stream", sources.playbackLabel(JIOSAAVN_SOURCE))
+        assertEquals("YouTube", sources.playbackLabel(YOUTUBE_SOURCE))
+        assertEquals("My Server", sources.playbackLabel("a"))
+        assertEquals(null, sources.playbackLabel("gone"))
+    }
 }

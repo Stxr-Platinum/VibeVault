@@ -95,7 +95,7 @@ import com.vibevault.app.R
 import com.vibevault.app.constants.ReduceDynamicBlurKey
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.ui.components.ArtworkWash
-import com.vibevault.app.ui.components.AddToSpotifyMenuItem
+import com.vibevault.app.ui.components.AddToPlaylistMenuItem
 import com.vibevault.app.ui.components.FloatingFrostedDropdownMenu
 import com.vibevault.app.ui.components.FrostedTopBar
 import com.vibevault.app.ui.components.LocalBottomBarPadding
@@ -1032,7 +1032,7 @@ private fun SongRowContent(
                 expanded = showMenu,
                 onDismissRequest = { showMenu = false }
             ) {
-                AddToSpotifyMenuItem(track) { showMenu = false }
+                AddToPlaylistMenuItem(track) { showMenu = false }
                 DropdownMenuItem(
                     text = { Text("Share") },
                     onClick = {

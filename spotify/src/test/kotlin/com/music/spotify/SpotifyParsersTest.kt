@@ -38,6 +38,24 @@ class SpotifyParsersTest {
         assertThrows(Spotify.SpotifyException::class.java) { Spotify.parseCanvas(json("""{"data":null}""")) }
     }
 
+    @Test fun `an artist page has its releases, play counts and playlists`() {
+        fun release(id: String, type: String) = """{"uri":"spotify:album:$id","name":"$id","type":"$type","date":{"year":2024}}"""
+        val page = Spotify.parseArtistOverview(json("""{"data":{"artistUnion":{"uri":"spotify:artist:a1","profile":{"name":"Artist","verified":true,
+            "biography":{"text":"Hi"},"playlistsV2":{"items":[{"data":{"uri":"spotify:playlist:p1","name":"Mine"}},{"data":{"__typename":"NotFound"}}]}},
+            "stats":{"monthlyListeners":12},
+            "discography":{"topTracks":{"items":[{"track":{"uri":"spotify:track:t1","name":"One","playcount":"5000000000"}}]},
+              "popularReleasesAlbums":{"items":[${release("b1", "ALBUM")}]},
+              "singles":{"items":[{"releases":{"items":[${release("s1", "SINGLE")}]}}]}},
+            "relatedContent":{"featuringV2":{"items":[{"data":{"uri":"spotify:playlist:p2","name":"This Is","ownerV2":{"data":{"name":"Spotify"}}}}]}}}}}"""))
+        assertTrue(page.verified)
+        assertEquals(12L, page.monthlyListeners)
+        assertEquals(mapOf("t1" to 5_000_000_000L), page.playCounts)
+        assertEquals(listOf("b1"), page.albums.map { it.id })
+        assertEquals(listOf("s1" to "SINGLE"), page.discography.map { it.id to it.type })
+        assertEquals(listOf("p1", "p2"), page.playlists.map { it.id })
+        assertEquals("Spotify", page.playlists.last().owner?.displayName)
+    }
+
     @Test fun `an answer without data is an empty list, a missing artist an error`() {
         assertTrue(Spotify.parseTrackSearch(json("{}")).isEmpty())
         assertTrue(Spotify.parseRecents(json("""{"data":null}""")).isEmpty())

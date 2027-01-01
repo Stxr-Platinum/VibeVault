@@ -1,6 +1,5 @@
 package com.vibevault.app.ui.screens.search
 
-import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
@@ -15,11 +14,9 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
-import androidx.compose.material.icons.automirrored.rounded.PlaylistAdd
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -27,16 +24,11 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.drawWithContent
-import androidx.compose.ui.draw.rotate
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -46,18 +38,16 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.vibevault.app.domain.model.Track
-import com.vibevault.app.ui.components.SongMenuButton
 import com.vibevault.app.ui.components.LocalBottomBarPadding
-import com.vibevault.app.ui.haptics.Haptic
-import com.vibevault.app.ui.haptics.rememberHaptics
 import com.vibevault.app.ui.screens.search.suggestions.OnlineSearchSuggestionViewModel
 import com.vibevault.app.ui.screens.search.suggestions.SuggestionsTabContent
 import com.vibevault.app.ui.screens.search.suggestions.SuggestionsViewModel
-import com.vibevault.app.ui.components.listItemShape
-import kotlin.math.abs
 
-/** What a tap on the Search tab asks of the screen; the screen takes it back once done. */
-enum class SearchRequest { SHOW_ROOT, TYPE }
+private const val MAX_SUGGESTIONS = 4
+private const val MAX_RELATED = 6
+
+/** What the Search tab or the results page asks of the screen; the screen takes it back once done. */
+enum class SearchRequest { SHOW_ROOT, TYPE, TYPE_NEW }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -68,6 +58,7 @@ fun SearchScreen(
     onPlaylistClick: (String) -> Unit = {},
     onArtistClick: (String) -> Unit = {},
     onSwipeToQueue: ((Track) -> Unit)? = null,
+    playback: RowPlayback = RowPlayback(),
     viewModel: SearchViewModel = hiltViewModel(),
     suggestionViewModel: OnlineSearchSuggestionViewModel = hiltViewModel(),
     suggestionsViewModel: SuggestionsViewModel = hiltViewModel()
@@ -95,6 +86,11 @@ fun SearchScreen(
         when (request.value) {
             SearchRequest.SHOW_ROOT -> searchActive = false
             SearchRequest.TYPE -> startTyping()
+            SearchRequest.TYPE_NEW -> {
+                query = ""
+                suggestionViewModel.query.value = ""
+                startTyping()
+            }
             null -> return@LaunchedEffect
         }
         request.value = null
@@ -114,22 +110,18 @@ fun SearchScreen(
     fun performSearch(targetQuery: String) {
         val trimmed = targetQuery.trim()
         if (trimmed.isNotBlank()) {
-            searchHistoryManager.addQuery(trimmed)
+            // The results page can send you back to the bar with these words still in it.
+            query = trimmed
+            suggestionViewModel.query.value = trimmed
             searchActive = false
             onNavigateToOnlineSearch(trimmed)
         }
     }
 
     fun openRecent(item: SearchHistoryItem) {
-        if (item.type == SearchHistoryType.QUERY) return performSearch(item.title)
         searchHistoryManager.add(item)
         searchActive = false
-        when (item.type) {
-            SearchHistoryType.ALBUM -> onPlaylistClick("album:${item.id}")
-            SearchHistoryType.PLAYLIST -> onPlaylistClick("playlist:${item.id}")
-            SearchHistoryType.ARTIST -> onArtistClick(item.title)
-            else -> onTrackClick(item.id, listOf(item.toTrack()))
-        }
+        onTrackClick(item.id, listOf(item.toTrack()))
     }
 
     Scaffold(
@@ -140,7 +132,6 @@ fun SearchScreen(
                         query = query,
                         onQueryChange = {
                             query = it
-                            viewModel.onQueryChange(it)
                             suggestionViewModel.query.value = it
                         },
                         onSearch = {
@@ -160,7 +151,6 @@ fun SearchScreen(
                                 if (searchActive) {
                                     searchActive = false
                                     query = ""
-                                    viewModel.onQueryChange("")
                                     suggestionViewModel.query.value = ""
                                 } else {
                                     startTyping()
@@ -177,7 +167,6 @@ fun SearchScreen(
                             if (query.isNotEmpty()) {
                                 IconButton(onClick = {
                                     query = ""
-                                    viewModel.onQueryChange("")
                                     suggestionViewModel.query.value = ""
                                 }) {
                                     Icon(
@@ -302,145 +291,54 @@ fun SearchScreen(
                             }
                         }
 
-                        items(searchHistory, key = { it.key }) { recent ->
+                        items(searchHistory, key = { it.id }) { recent ->
                             RecentRow(
                                 item = recent,
                                 onClick = { openRecent(recent) },
-                                onRemove = { searchHistoryManager.remove(recent) },
-                                onFillQuery = if (recent.type == SearchHistoryType.QUERY) {
-                                    {
-                                        query = recent.title
-                                        viewModel.onQueryChange(recent.title)
-                                        suggestionViewModel.query.value = recent.title
-                                    }
-                                } else null
+                                onRemove = { searchHistoryManager.remove(recent) }
                             )
                         }
                     }
 
-                    // 3. Autocomplete Suggestions (while typing query)
-                    if (query.isNotEmpty() && suggestionViewState.suggestions.isNotEmpty()) {
-                        item(key = "suggestions_dropdown_header") {
-                            Text(
-                                text = "Suggestions",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                    // 3. While typing: what to search for, then songs and more that match already
+                    val typed = query.trim()
+                    if (typed.isNotEmpty()) {
+                        val terms = (listOf(typed) + suggestionViewState.suggestions.map { it.replace("+", " ") })
+                            .distinctBy { it.lowercase() }.take(MAX_SUGGESTIONS)
+                        items(terms, key = { "term_$it" }) { term ->
+                            SuggestionRow(
+                                term = term,
+                                isQueryAction = term == typed,
+                                onFill = if (term == typed) null else ({
+                                    query = term
+                                    suggestionViewModel.query.value = term
+                                }),
+                                onClick = { performSearch(term) },
                             )
                         }
-                        items(suggestionViewState.suggestions) { suggestion ->
-                            val decodedSuggestion = suggestion.replace("+", " ")
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { performSearch(decodedSuggestion) }
-                                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Icon(Icons.Default.Search, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
-                                Spacer(Modifier.width(16.dp))
-                                Text(
-                                    text = decodedSuggestion,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    modifier = Modifier.weight(1f)
+                        val related = suggestionViewState.items.take(MAX_RELATED)
+                        if (related.isNotEmpty()) {
+                            item(key = "related_divider") {
+                                HorizontalDivider(
+                                    modifier = Modifier.padding(horizontal = 20.dp, vertical = 8.dp),
+                                    thickness = 0.5.dp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.08f),
                                 )
-                                IconButton(onClick = {
-                                    query = decodedSuggestion
-                                    viewModel.onQueryChange(decodedSuggestion)
-                                    suggestionViewModel.query.value = decodedSuggestion
-                                }) {
-                                    Icon(
-                                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                                        contentDescription = "Fill query",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.rotate(45f).size(18.dp)
-                                    )
-                                }
                             }
-                        }
-                    }
-
-                    // 4. Instant Top Results (Songs, Albums, Artists)
-                    if (query.isNotEmpty() && suggestionViewState.items.isNotEmpty()) {
-                        item(key = "top_results_header") {
-                            Text(
-                                text = "Top Results",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
-                            )
-                        }
-                        itemsIndexed(suggestionViewState.items) { index, item ->
-                            val shape = listItemShape(index, suggestionViewState.items.size, radius = 16.dp)
-                            when (item) {
-                                is com.music.innertube.models.SongItem -> {
-                                    val track = Track(
-                                        id = item.id,
-                                        title = item.title,
-                                        artist = item.artists.joinToString(", ") { it.name },
-                                        album = item.album?.name ?: "",
-                                        durationMs = (item.duration ?: 0) * 1000L,
-                                        albumImageUrl = item.thumbnail
-                                    )
-                                    val subtitleText = if (item.isVideoSong) "Video" else "Song"
-                                    SwipeToQueueTrackRow(
-                                        onSwipeToQueue = onSwipeToQueue?.let { queueAction -> { queueAction(track) } }
-                                    ) {
-                                        SearchResultRow(
-                                            title = item.title,
-                                            subtitle = "$subtitleText • ${item.artists.joinToString(", ") { it.name }}",
-                                            imageUrl = item.thumbnail,
-                                            shape = shape,
-                                            onClick = {
-                                                searchHistoryManager.add(item.toHistoryItem())
-                                                searchActive = false
-                                                onTrackClick(track.id, listOf(track))
-                                            },
-                                            menu = { SongMenuButton(track, onSwipeToQueue) }
-                                        )
-                                    }
-                                }
-                                is com.music.innertube.models.AlbumItem -> {
-                                    SearchResultRow(
-                                        title = item.title,
-                                        subtitle = "Album • ${item.artists?.joinToString(", ") { it.name } ?: "Unknown"}",
-                                        imageUrl = item.thumbnail,
-                                        shape = shape,
-                                        onClick = {
-                                            searchHistoryManager.add(item.toHistoryItem())
-                                            searchActive = false
-                                            onPlaylistClick("album:${item.id}")
-                                        }
-                                    )
-                                }
-                                is com.music.innertube.models.ArtistItem -> {
-                                    SearchResultRow(
-                                        title = item.title,
-                                        subtitle = "Artist",
-                                        imageUrl = item.thumbnail,
-                                        isCircular = true,
-                                        shape = shape,
-                                        onClick = {
-                                            searchHistoryManager.add(item.toHistoryItem())
-                                            searchActive = false
-                                            onArtistClick(item.title)
-                                        }
-                                    )
-                                }
-                                is com.music.innertube.models.PlaylistItem -> {
-                                    SearchResultRow(
-                                        title = item.title,
-                                        subtitle = "Playlist • ${item.author?.name ?: "Unknown"}",
-                                        imageUrl = item.thumbnail,
-                                        shape = shape,
-                                        onClick = {
-                                            searchHistoryManager.add(item.toHistoryItem())
-                                            searchActive = false
-                                            onPlaylistClick("playlist:${item.id}")
-                                        }
-                                    )
-                                }
+                            items(related, key = { "related_${it.id}" }) { item ->
+                                SearchRow(
+                                    item = item,
+                                    playback = playback,
+                                    typing = true,
+                                    onTrackClick = { id, tracks ->
+                                        searchActive = false
+                                        onTrackClick(id, tracks)
+                                    },
+                                    onPlaylistClick = { searchActive = false; onPlaylistClick(it) },
+                                    onArtistClick = { searchActive = false; onArtistClick(it) },
+                                    onSwipeToQueue = onSwipeToQueue,
+                                    onPlay = { searchHistoryManager.add(it.toHistoryItem()) },
+                                )
                             }
                         }
                     }
@@ -481,8 +379,7 @@ fun SearchScreen(
 private fun RecentRow(
     item: SearchHistoryItem,
     onClick: () -> Unit,
-    onRemove: () -> Unit,
-    onFillQuery: (() -> Unit)?
+    onRemove: () -> Unit
 ) {
     Row(
         modifier = Modifier
@@ -500,11 +397,7 @@ private fun RecentRow(
             contentAlignment = Alignment.Center
         ) {
             Icon(
-                imageVector = when (item.type) {
-                    SearchHistoryType.QUERY -> Icons.Default.Search
-                    SearchHistoryType.ARTIST -> Icons.Default.Person
-                    else -> Icons.Default.MusicNote
-                },
+                imageVector = Icons.Default.MusicNote,
                 contentDescription = null,
                 tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
                 modifier = Modifier.size(24.dp)
@@ -527,22 +420,12 @@ private fun RecentRow(
             )
             Spacer(Modifier.height(4.dp))
             Text(
-                text = item.subtitle,
+                text = item.artist,
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
-        }
-        if (onFillQuery != null) {
-            IconButton(onClick = onFillQuery) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Fill query",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.rotate(45f).size(18.dp)
-                )
-            }
         }
         IconButton(onClick = onRemove) {
             Icon(
@@ -552,187 +435,5 @@ private fun RecentRow(
                 modifier = Modifier.size(18.dp)
             )
         }
-    }
-}
-
-@Composable
-fun SearchResultRow(
-    title: String,
-    subtitle: String,
-    imageUrl: String?,
-    isCircular: Boolean = false,
-    shape: androidx.compose.ui.graphics.Shape = RoundedCornerShape(16.dp),
-    onClick: () -> Unit,
-    onActionClick: (() -> Unit)? = null,
-    menu: @Composable () -> Unit = {}
-) {
-    val isDark = isSystemInDarkTheme()
-    val cardFill = if (isDark) Color.Black.copy(alpha = 0.25f) else Color.Black.copy(alpha = 0.10f)
-    val cardBorder = if (isDark) Color.White.copy(alpha = 0.08f) else Color.Black.copy(alpha = 0.06f)
-
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 16.dp)
-            .clip(shape)
-            .background(cardFill)
-            .border(0.75.dp, cardBorder, shape)
-            .clickable(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 8.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .matchParentSize()
-                .blur(8.dp)
-                .background(cardFill.copy(alpha = 0.05f))
-        )
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            AsyncImage(
-                model = imageUrl,
-                contentDescription = title,
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(if (isCircular) RoundedCornerShape(24.dp) else RoundedCornerShape(8.dp)),
-                contentScale = ContentScale.Crop
-            )
-            Spacer(Modifier.width(12.dp))
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = title,
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-                Text(
-                    text = subtitle,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-            }
-            if (onActionClick != null) {
-                IconButton(onClick = onActionClick) {
-                    Icon(
-                        imageVector = Icons.Default.Add,
-                        contentDescription = "Add",
-                        tint = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
-                    )
-                }
-            }
-            menu()
-        }
-    }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-private fun SwipeToQueueTrackRow(
-    onSwipeToQueue: (() -> Unit)?,
-    content: @Composable () -> Unit
-) {
-    if (onSwipeToQueue == null) {
-        content()
-        return
-    }
-
-    val haptics = rememberHaptics()
-    val context = LocalContext.current
-    var boxWidth by remember { mutableFloatStateOf(0f) }
-    val swipeStateHolder = remember { mutableStateOf<SwipeToDismissBoxState?>(null) }
-
-    val swipeState = rememberSwipeToDismissBoxState(
-        confirmValueChange = { value ->
-            if (value != SwipeToDismissBoxValue.Settled) {
-                val offset = try { swipeStateHolder.value?.requireOffset() ?: 0f } catch (_: Exception) { 0f }
-                if (abs(offset) >= boxWidth * 0.45f) {
-                    haptics.play(Haptic.Select)
-                    onSwipeToQueue()
-                    Toast.makeText(context, "Added to queue", Toast.LENGTH_SHORT).show()
-                }
-            }
-            false
-        },
-        positionalThreshold = { distance -> distance * 0.5f },
-    )
-    swipeStateHolder.value = swipeState
-
-    LaunchedEffect(swipeState, boxWidth) {
-        if (boxWidth <= 0f) return@LaunchedEffect
-        val armAt = boxWidth * 0.45f
-        var armed = false
-        snapshotFlow { try { swipeState.requireOffset() } catch (_: Exception) { 0f } }
-            .collect { offset ->
-                val travelled = abs(offset)
-                when {
-                    !armed && travelled >= armAt -> {
-                        armed = true
-                        haptics.play(Haptic.Tick)
-                    }
-                    armed && travelled < armAt * 0.8f -> armed = false
-                }
-            }
-    }
-
-    SwipeToDismissBox(
-        state = swipeState,
-        modifier = Modifier.onSizeChanged { boxWidth = it.width.toFloat() },
-        backgroundContent = {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .drawWithContent {
-                        val offset = try { swipeState.requireOffset() } catch (_: Exception) { 0f }
-                        if (offset > 0f) {
-                            clipRect(left = 0f, top = 0f, right = offset, bottom = size.height) {
-                                this@drawWithContent.drawContent()
-                            }
-                        } else if (offset < 0f) {
-                            clipRect(left = size.width + offset, top = 0f, right = size.width, bottom = size.height) {
-                                this@drawWithContent.drawContent()
-                            }
-                        }
-                    }
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.18f))
-                    .padding(horizontal = 24.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween,
-            ) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Queue",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(
-                        Icons.AutoMirrored.Rounded.PlaylistAdd,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                    Spacer(Modifier.width(6.dp))
-                    Text(
-                        text = "Queue",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                }
-            }
-        }
-    ) {
-        content()
     }
 }

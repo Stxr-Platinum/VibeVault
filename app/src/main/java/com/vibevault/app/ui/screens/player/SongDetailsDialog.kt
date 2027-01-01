@@ -37,6 +37,7 @@ import java.util.Locale
 @Composable
 fun SongDetailsDialog(
     track: Track,
+    playbackSource: String,
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
@@ -206,10 +207,7 @@ fun SongDetailsDialog(
 
                 // Source
                 item {
-                    DetailItemRow(
-                        "Playback Source",
-                        track.source.replaceFirstChar { if (it.isLowerCase()) it.titlecase(Locale.getDefault()) else it.toString() }
-                    )
+                    DetailItemRow("Playback Source", playbackSource)
                 }
 
                 // Track / Video ID with copy action

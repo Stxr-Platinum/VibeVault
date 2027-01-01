@@ -151,6 +151,7 @@ fun FloatingFrostedDialog(
     onDismissRequest: () -> Unit,
     modifier: Modifier = Modifier,
     properties: DialogProperties = DialogProperties(),
+    shape: Shape = FloatingFrostedShape,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val reduceMotion = rememberReduceMotion()
@@ -198,6 +199,7 @@ fun FloatingFrostedDialog(
                         scaleY = grow
                     }
                     .then(modifier),
+                shape = shape,
             ) {
                 Column(content = content)
             }

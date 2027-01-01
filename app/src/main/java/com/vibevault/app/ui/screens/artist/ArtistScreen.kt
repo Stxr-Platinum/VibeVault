@@ -39,6 +39,7 @@ import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.rounded.GraphicEq
 import androidx.compose.material.icons.rounded.Person
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Button
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -74,7 +75,7 @@ import com.music.innertube.models.AlbumItem
 import com.vibevault.app.constants.ReduceDynamicBlurKey
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.ui.components.ArtworkWash
-import com.vibevault.app.ui.components.AddToSpotifyMenuItem
+import com.vibevault.app.ui.components.AddToPlaylistMenuItem
 import com.vibevault.app.ui.components.FloatingFrostedDropdownMenu
 import com.vibevault.app.ui.components.FrostedTopBar
 import com.vibevault.app.ui.components.LocalBottomBarPadding
@@ -111,6 +112,10 @@ fun ArtistScreen(
     onArtistClick: (String) -> Unit = {},
     onProfileClick: () -> Unit = {},
     onBack: () -> Unit,
+    currentTrackId: String? = null,
+    isPlaying: Boolean = false,
+    onTogglePlay: () -> Unit = {},
+    onAddToQueue: ((Track) -> Unit)? = null,
     viewModel: ArtistViewModel = hiltViewModel()
 ) {
     val decodedArtistName = remember(artistName) {
@@ -121,7 +126,8 @@ fun ArtistScreen(
         }
     }
 
-    LaunchedEffect(decodedArtistName) {
+    val spotifyConnected by viewModel.spotifyConnected.collectAsStateWithLifecycle()
+    LaunchedEffect(decodedArtistName, spotifyConnected) {
         viewModel.loadArtist(decodedArtistName)
     }
 
@@ -132,6 +138,30 @@ fun ArtistScreen(
     val topSongs by viewModel.topSongs.collectAsStateWithLifecycle()
     val latestAlbums by viewModel.latestAlbums.collectAsStateWithLifecycle()
     val isLoading by viewModel.isLoading.collectAsStateWithLifecycle()
+    val failed by viewModel.failed.collectAsStateWithLifecycle()
+    val spotifyPage by viewModel.spotifyPage.collectAsStateWithLifecycle()
+
+    // Spotify's own look while it is connected; YouTube's page below when Spotify has no answer.
+    if (spotifyConnected && (spotifyPage != null || (isLoading && artistPage == null))) {
+        val isFollowing by viewModel.isFollowing.collectAsStateWithLifecycle()
+        val likedByArtist by viewModel.likedByArtist.collectAsStateWithLifecycle()
+        SpotifyArtistScreen(
+            artistName = decodedArtistName,
+            page = spotifyPage,
+            likedByArtist = likedByArtist,
+            isFollowing = isFollowing,
+            currentTrackId = currentTrackId,
+            isPlaying = isPlaying,
+            onTogglePlay = onTogglePlay,
+            onToggleFollow = viewModel::toggleFollow,
+            onTrackClick = onTrackClick,
+            onAddToQueue = onAddToQueue,
+            onPlaylistClick = onPlaylistClick,
+            onArtistClick = onArtistClick,
+            onBack = onBack,
+        )
+        return
+    }
 
     val lazyListState = rememberLazyListState()
 
@@ -326,6 +356,17 @@ fun ArtistScreen(
 
             if (isLoading && artistPage == null && topSongs.isEmpty()) {
                 detailSkeleton(isArtist = true)
+            } else if (failed) {
+                item(key = "failed") {
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = PAGE_GUTTER, vertical = 24.dp),
+                    ) {
+                        Text("Couldn't load this artist. Check your connection.", color = palette.onBackgroundVariant, textAlign = TextAlign.Center)
+                        Spacer(Modifier.height(12.dp))
+                        Button(onClick = { viewModel.loadArtist(decodedArtistName, force = true) }) { Text("Try again") }
+                    }
+                }
             } else {
                 // ── Action Controls: Shuffle + Play ─────────────────────────
                 if (topSongs.isNotEmpty()) {
@@ -888,7 +929,7 @@ private fun CompactArtistSongRow(
                         Icon(Icons.Default.PlayArrow, contentDescription = null)
                     }
                 )
-                AddToSpotifyMenuItem(track) { showMenu = false }
+                AddToPlaylistMenuItem(track) { showMenu = false }
                 DropdownMenuItem(
                     text = { Text("Share") },
                     onClick = {

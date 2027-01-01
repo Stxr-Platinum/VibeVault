@@ -74,7 +74,7 @@ import com.vibevault.app.domain.model.Track
 import com.vibevault.app.ui.components.ArtworkWash
 import com.vibevault.app.ui.components.FastScrollbar
 import com.vibevault.app.ui.components.FloatingFrostedDialog
-import com.vibevault.app.ui.components.AddToSpotifyMenuItem
+import com.vibevault.app.ui.components.AddToPlaylistMenuItem
 import com.vibevault.app.ui.components.FloatingFrostedDropdownMenu
 import com.vibevault.app.ui.components.FrostedTopBar
 import com.vibevault.app.ui.components.LocalBottomBarPadding
@@ -1260,7 +1260,7 @@ private fun SongRowContent(
                 expanded = showTrackMenu,
                 onDismissRequest = { showTrackMenu = false }
             ) {
-                AddToSpotifyMenuItem(track) { showTrackMenu = false }
+                AddToPlaylistMenuItem(track) { showTrackMenu = false }
                 DropdownMenuItem(
                     text = { Text("Remove from playlist", color = Color.White) },
                     onClick = {

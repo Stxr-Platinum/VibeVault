@@ -23,6 +23,9 @@ object Spotify {
     @Volatile
     var accessToken: String? = null
 
+    /** Spotify can ask for a pause of hours; nobody waits that long on a screen. */
+    private const val MAX_RETRY_WAIT_SEC = 3L
+
     private const val GQL_URL = "https://api-partner.spotify.com/pathfinder/v2/query"
 
     /** The browser identity of this install; the app sets it so that every Spotify request shows the same one. */
@@ -122,7 +125,7 @@ object Spotify {
             }
             if (response.status == HttpStatusCode.TooManyRequests) {
                 val retryAfter = response.headers["Retry-After"]?.toLongOrNull() ?: (2L * (attempt + 1))
-                if (attempt < maxRetries - 1) {
+                if (attempt < maxRetries - 1 && retryAfter <= MAX_RETRY_WAIT_SEC) {
                     delay(retryAfter * 1000)
                     continue
                 }
@@ -600,6 +603,23 @@ object Spotify {
             artists = data.obj("artists")?.arr("items").objects().mapNotNull(::parseGqlSimpleArtist),
             images = parseGqlImages(data.obj("coverArt")?.arr("sources")),
             releaseDate = data.obj("date")?.let { it.str("isoString") ?: it.str("year") },
+            type = data.str("type").orEmpty(),
+        )
+    }
+
+    /** Discography rows wrap the release in its editions; the first one is the one Spotify shows. */
+    private fun parseRelease(row: JsonObject): SpotifyAlbum? = parseAlbum(row.obj("releases")?.arr("items").objects().firstOrNull() ?: row)
+
+    private fun parseArtistPlaylists(list: JsonObject?): List<SpotifyPlaylist> = list?.arr("items").objects().mapNotNull { row ->
+        val data = row.obj("data") ?: return@mapNotNull null
+        val uri = (data.str("uri") ?: row.str("_uri"))?.takeIf { it.startsWith("spotify:playlist:") } ?: return@mapNotNull null
+        val owner = data.at("ownerV2.data")
+        SpotifyPlaylist(
+            id = uri.substringAfterLast(':'),
+            name = data.str("name").orEmpty(),
+            images = parseGqlPlaylistImages(data.obj("images")),
+            owner = owner?.str("name")?.let { SpotifyPlaylistOwner(displayName = it, uri = owner.str("uri")) },
+            uri = uri,
         )
     }
 
@@ -611,11 +631,29 @@ object Spotify {
 
     internal fun parseArtistOverview(response: JsonObject): SpotifyArtistOverview {
         val union = response.at("data.artistUnion")
+        val artist = parseArtist(union) ?: throw SpotifyException(404, "No such artist")
+        val discography = union?.obj("discography")
+        val related = union?.obj("relatedContent")
+        fun releases(key: String) = discography?.obj(key)?.arr("items").objects().mapNotNull(::parseRelease)
+        val top = discography?.obj("topTracks")?.arr("items").objects().mapNotNull { it.obj("track") }
         return SpotifyArtistOverview(
-            artist = parseArtist(union) ?: throw SpotifyException(404, "No such artist"),
-            topTracks = union?.at("discography.topTracks")?.arr("items").objects().mapNotNull { parseSong(it.obj("track")) },
-            albums = union?.at("discography.popularReleasesAlbums")?.arr("items").objects().mapNotNull(::parseAlbum),
-            relatedArtists = union?.at("relatedContent.relatedArtists")?.arr("items").objects().mapNotNull(::parseArtist),
+            artist = artist,
+            topTracks = top.mapNotNull { parseSong(it) },
+            albums = releases("popularReleasesAlbums"),
+            relatedArtists = related?.obj("relatedArtists")?.arr("items").objects().mapNotNull(::parseArtist),
+            headerImages = parseGqlImages(union?.at("headerImage.data")?.arr("sources")),
+            verified = (union?.at("onPlatformReputationTrait.verification")?.str("isVerified") ?: union?.obj("profile")?.str("verified")) == "true",
+            monthlyListeners = union?.obj("stats")?.str("monthlyListeners")?.toLongOrNull(),
+            biography = union?.at("profile.biography")?.str("text"),
+            playCounts = top.mapNotNull { track ->
+                val id = track.str("uri")?.substringAfterLast(':') ?: return@mapNotNull null
+                id to (track.str("playcount")?.toLongOrNull() ?: return@mapNotNull null)
+            }.toMap(),
+            discography = (releases("albums") + releases("singles") + releases("compilations")).distinctBy { it.id },
+            latest = discography?.obj("latest")?.let(::parseAlbum),
+            appearsOn = related?.obj("appearsOn")?.arr("items").objects().mapNotNull(::parseRelease),
+            playlists = (parseArtistPlaylists(union?.at("profile.playlistsV2")) + parseArtistPlaylists(related?.obj("featuringV2")) +
+                parseArtistPlaylists(related?.obj("discoveredOnV2"))).distinctBy { it.id },
         )
     }
 
@@ -786,11 +824,20 @@ object Spotify {
     }
 
     /** Adds songs to Liked Songs, or takes them out. */
-    suspend fun setSaved(trackIds: List<String>, saved: Boolean): Result<Unit> = runCatching {
+    suspend fun setSaved(trackIds: List<String>, saved: Boolean): Result<Unit> = setInLibrary(trackIds.map { "spotify:track:$it" }, saved)
+
+    suspend fun setFollowing(artistId: String, following: Boolean): Result<Unit> = setInLibrary(listOf("spotify:artist:$artistId"), following)
+
+    private suspend fun setInLibrary(uris: List<String>, saved: Boolean): Result<Unit> = runCatching {
         graphqlPost(if (saved) "addToLibrary" else "removeFromLibrary", buildJsonObject {
-            putJsonArray("libraryItemUris") { trackIds.forEach { add("spotify:track:$it") } }
+            putJsonArray("libraryItemUris") { uris.forEach { add(it) } }
         })
         Unit
+    }
+
+    suspend fun isFollowing(artistId: String): Result<Boolean> = runCatching {
+        graphqlPost("areEntitiesInLibrary", buildJsonObject { putJsonArray("uris") { add("spotify:artist:$artistId") } })
+            .obj("data")?.arr("lookup").objects().firstOrNull()?.obj("data")?.str("saved") == "true"
     }
 
     suspend fun addToPlaylist(playlistId: String, trackIds: List<String>): Result<Unit> = runCatching {

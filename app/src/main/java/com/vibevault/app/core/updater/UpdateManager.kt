@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import okhttp3.Call
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -48,6 +49,16 @@ sealed interface UpdateState {
     /** [release] is set when the download failed, so it can be tried again without a new check. */
     data class Failed(val message: String, val release: AppRelease? = null) : UpdateState
 }
+
+/** The release this state offers to install, if any. */
+val UpdateState.newRelease: AppRelease?
+    get() = when (this) {
+        is UpdateState.Available -> release
+        is UpdateState.Downloading -> release
+        is UpdateState.Ready -> release
+        is UpdateState.Failed -> release
+        UpdateState.Idle, UpdateState.Checking, is UpdateState.UpToDate -> null
+    }
 
 /** Carries a message meant for the user. */
 private class UpdateException(message: String) : IOException(message)
@@ -111,6 +122,9 @@ class UpdateManager @Inject constructor(
     private val _state = MutableStateFlow<UpdateState>(UpdateState.Idle)
     val state: StateFlow<UpdateState> = _state.asStateFlow()
 
+    @Volatile
+    private var downloadCall: Call? = null
+
     private val updatesDir get() = File(context.cacheDir, "updates")
 
     fun check() {
@@ -146,26 +160,36 @@ class UpdateManager @Inject constructor(
 
     fun download(release: AppRelease) {
         if (_state.value is UpdateState.Downloading) return
+        val call = okHttpClient.newCall(Request.Builder().url(release.downloadUrl).build())
+        downloadCall = call
         _state.value = UpdateState.Downloading(release, 0f)
         scope.launch {
             try {
-                val file = fetchApk(release)
+                val file = fetchApk(release, call)
                 _state.value = UpdateState.Ready(release, file)
                 install()
             } catch (e: UpdateException) {
                 _state.value = UpdateState.Failed(e.message.orEmpty(), release)
             } catch (e: Exception) {
-                _state.value = UpdateState.Failed("Download failed. Check your connection and free space.", release)
+                _state.value = if (call.isCanceled()) {
+                    UpdateState.Available(release)
+                } else {
+                    UpdateState.Failed("Download failed. Check your connection and free space.", release)
+                }
             }
         }
     }
 
-    private fun fetchApk(release: AppRelease): File {
+    fun cancelDownload() {
+        downloadCall?.cancel()
+    }
+
+    private fun fetchApk(release: AppRelease, call: Call): File {
         updatesDir.deleteRecursively()
         updatesDir.mkdirs()
         val part = File(updatesDir, "download.part")
         try {
-            okHttpClient.newCall(Request.Builder().url(release.downloadUrl).build()).execute().use { response ->
+            call.execute().use { response ->
                 val body = response.body
                 if (!response.isSuccessful) throw UpdateException("Download failed (${response.code})")
                 part.outputStream().use { output ->

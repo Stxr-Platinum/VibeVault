@@ -1,5 +1,12 @@
 package com.vibevault.app.ui.components
 
+import androidx.compose.foundation.background
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
+import androidx.compose.ui.graphics.painter.Painter
+import androidx.compose.ui.res.painterResource
+import com.vibevault.app.data.local.entity.PlaylistEntity
+import com.vibevault.app.R
 import android.content.Context
 import android.widget.Toast
 import androidx.compose.foundation.clickable
@@ -61,26 +68,29 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import javax.inject.Inject
 
-/** Asks which Spotify playlist a song goes to. Null while no Spotify account is connected: menus then leave the action out. */
-val LocalAddToSpotify = compositionLocalOf<((Track) -> Unit)?> { null }
+/** Asks which playlist a song goes to. */
+val LocalAddToPlaylist = compositionLocalOf<(Track) -> Unit> { {} }
 
 @HiltViewModel
-class AddToSpotifyViewModel @Inject constructor(
+class AddToPlaylistViewModel @Inject constructor(
     private val musicRepository: MusicRepository,
     sessionManager: SessionManager,
     @ApplicationContext private val context: Context,
 ) : ViewModel() {
     val connected = sessionManager.isSpotifyConnected
 
-    val playlists = combine(musicRepository.getUserSpotifyPlaylists(), sessionManager.activeSpotifyAccountIdFlow) { all, account -> all.ownedBy(account) }
+    val ownPlaylists = musicRepository.getPlaylists()
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
+
+    val spotifyPlaylists = combine(musicRepository.getUserSpotifyPlaylists(), sessionManager.activeSpotifyAccountIdFlow) { all, account -> all.ownedBy(account) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
     private val _loading = MutableStateFlow(false)
     val loading = _loading.asStateFlow()
 
     /** The library as it was stored by an older version does not say who owns a playlist. */
-    fun load() {
-        if (playlists.value.isNotEmpty() || _loading.value) return
+    fun loadSpotify() {
+        if (!connected.value || spotifyPlaylists.value.isNotEmpty() || _loading.value) return
         _loading.value = true
         viewModelScope.launch {
             try {
@@ -91,7 +101,34 @@ class AddToSpotifyViewModel @Inject constructor(
         }
     }
 
-    fun add(track: Track, playlist: Playlist) {
+    fun create(name: String) {
+        viewModelScope.launch {
+            val created = musicRepository.createPlaylist(name).isNotEmpty()
+            say(if (created) "Playlist \"$name\" created" else "Sign in to create a playlist")
+        }
+    }
+
+    fun addToOwn(track: Track, playlist: PlaylistEntity) {
+        viewModelScope.launch {
+            val message = try {
+                if (musicRepository.isTrackInPlaylist(playlist.id, track.id)) {
+                    "Already in ${playlist.title}"
+                } else {
+                    musicRepository.addTracksToPlaylist(playlist.id, listOf(track))
+                    "Added to ${playlist.title}"
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                "Couldn't add to ${playlist.title}. Try again."
+            }
+            say(message)
+        }
+    }
+
+    private fun say(message: String) = Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+
+    fun addToSpotify(track: Track, playlist: Playlist) {
         viewModelScope.launch {
             val result = try {
                 musicRepository.addToSpotifyPlaylist(playlist.id, track)
@@ -108,33 +145,31 @@ class AddToSpotifyViewModel @Inject constructor(
                 PlaylistAddResult.NOT_ON_SPOTIFY -> "Spotify doesn't have this song"
                 PlaylistAddResult.FAILED -> "Couldn't reach Spotify. Try again."
             }
-            Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
+            say(message)
         }
     }
 }
 
-/** Gives everything in [content] the "Add to Spotify playlist" action, and shows its sheet. */
+/** Gives everything in [content] the "Add to Playlist" action, and shows its sheet: the user's own playlists and, while connected, Spotify's. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun AddToSpotifyHost(viewModel: AddToSpotifyViewModel = hiltViewModel(), content: @Composable () -> Unit) {
-    val connected by viewModel.connected.collectAsStateWithLifecycle()
+fun AddToPlaylistHost(viewModel: AddToPlaylistViewModel = hiltViewModel(), content: @Composable () -> Unit) {
     var track by remember { mutableStateOf<Track?>(null) }
     val open = remember { { chosen: Track -> track = chosen } }
 
-    CompositionLocalProvider(LocalAddToSpotify provides open.takeIf { connected }, content = content)
+    CompositionLocalProvider(LocalAddToPlaylist provides open, content = content)
 
     val song = track ?: return
-    if (!connected) {
-        track = null
-        return
-    }
-    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
+    val connected by viewModel.connected.collectAsStateWithLifecycle()
+    val own by viewModel.ownPlaylists.collectAsStateWithLifecycle()
+    val spotify by viewModel.spotifyPlaylists.collectAsStateWithLifecycle()
     val loading by viewModel.loading.collectAsStateWithLifecycle()
-    LaunchedEffect(Unit) { viewModel.load() }
+    var naming by remember { mutableStateOf(false) }
+    LaunchedEffect(connected) { viewModel.loadSpotify() }
 
     FloatingFrostedBottomSheet(onDismissRequest = { track = null }) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp).padding(bottom = 16.dp)) {
-            Text("Add to Spotify playlist", style = MaterialTheme.typography.titleLarge, color = Color.White, modifier = Modifier.semantics { heading() })
+            Text("Add to Playlist", style = MaterialTheme.typography.titleLarge, color = Color.White, modifier = Modifier.semantics { heading() })
             Text(
                 "${song.title} • ${song.artist}",
                 style = MaterialTheme.typography.bodyMedium,
@@ -143,55 +178,95 @@ fun AddToSpotifyHost(viewModel: AddToSpotifyViewModel = hiltViewModel(), content
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(top = 2.dp, bottom = 12.dp),
             )
-            if (playlists.isEmpty()) {
-                Text(
-                    if (loading) "Getting your playlists…" else "You have no playlists of your own on Spotify yet.",
-                    color = Color.White.copy(alpha = 0.65f),
-                    modifier = Modifier.padding(vertical = 24.dp),
-                )
-            }
             LazyColumn {
-                items(playlists, key = { it.id }) { playlist ->
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(12.dp))
-                            .clickable {
-                                track = null
-                                viewModel.add(song, playlist)
-                            }
-                            .padding(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
+                item(key = "create") {
+                    PlaylistRow("Create new playlist", subtitle = null, coverUrl = null, icon = rememberVectorPainter(Icons.Default.Add)) { naming = true }
+                }
+                items(own, key = { it.id }) { playlist ->
+                    PlaylistRow(
+                        playlist.title,
+                        subtitle = listOfNotNull("Playlist", songCount(playlist.trackCount)).joinToString(" • "),
+                        coverUrl = playlist.coverUrl,
+                        icon = painterResource(R.drawable.queue_music),
                     ) {
-                        AsyncImage(
-                            model = playlist.coverUrl,
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
-                        )
-                        Spacer(Modifier.width(12.dp))
-                        Column {
-                            Text(playlist.title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (playlist.trackCount > 0) {
-                                Text("${playlist.trackCount} songs", style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.5f))
-                            }
+                        track = null
+                        viewModel.addToOwn(song, playlist)
+                    }
+                }
+                if (connected) {
+                    items(spotify, key = { "spotify:${it.id}" }) { playlist ->
+                        PlaylistRow(
+                            playlist.title,
+                            subtitle = listOfNotNull("Spotify Playlist", songCount(playlist.trackCount)).joinToString(" • "),
+                            coverUrl = playlist.coverUrl,
+                            icon = painterResource(R.drawable.spotify),
+                        ) {
+                            track = null
+                            viewModel.addToSpotify(song, playlist)
+                        }
+                    }
+                    if (loading && spotify.isEmpty()) {
+                        item(key = "loading") {
+                            Text("Getting your Spotify playlists…", color = Color.White.copy(alpha = 0.65f), modifier = Modifier.padding(8.dp))
                         }
                     }
                 }
             }
         }
     }
+
+    if (naming) {
+        TextFieldDialog(
+            title = { Text("Create Playlist") },
+            placeholder = { Text("Playlist name") },
+            onDone = { viewModel.create(it.trim()) },
+            isInputValid = { it.isNotBlank() },
+            onDismiss = { naming = false },
+        )
+    }
 }
 
-/** The action as a row of a song's three-dot menu; nothing while no Spotify account is connected. */
+private fun songCount(count: Int): String? = when {
+    count <= 0 -> null
+    count == 1 -> "1 song"
+    else -> "$count songs"
+}
+
 @Composable
-fun AddToSpotifyMenuItem(track: Track, onClosed: () -> Unit) {
-    val addToSpotify = LocalAddToSpotify.current ?: return
+private fun PlaylistRow(title: String, subtitle: String?, coverUrl: String?, icon: Painter, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
+            .padding(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        // The icon shows for as long as there is no picture over it.
+        Box(
+            Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)).background(Color.White.copy(alpha = 0.08f)),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(icon, contentDescription = null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(24.dp))
+            AsyncImage(model = coverUrl, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.matchParentSize())
+        }
+        Spacer(Modifier.width(12.dp))
+        Column {
+            Text(title, color = Color.White, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (subtitle != null) Text(subtitle, style = MaterialTheme.typography.bodySmall, color = Color.White.copy(alpha = 0.5f))
+        }
+    }
+}
+
+/** The action as a row of a song's three-dot menu. */
+@Composable
+fun AddToPlaylistMenuItem(track: Track, onClosed: () -> Unit) {
+    val addToPlaylist = LocalAddToPlaylist.current
     DropdownMenuItem(
-        text = { Text("Add to Spotify playlist") },
+        text = { Text("Add to Playlist") },
         onClick = {
             onClosed()
-            addToSpotify(track)
+            addToPlaylist(track)
         },
     )
 }
@@ -199,7 +274,6 @@ fun AddToSpotifyMenuItem(track: Track, onClosed: () -> Unit) {
 /** Three-dot button for song rows without a menu of their own. */
 @Composable
 fun SongMenuButton(track: Track, onAddToQueue: ((Track) -> Unit)?) {
-    if (onAddToQueue == null && LocalAddToSpotify.current == null) return
     val context = LocalContext.current
     var expanded by remember { mutableStateOf(false) }
     Box {
@@ -217,7 +291,7 @@ fun SongMenuButton(track: Track, onAddToQueue: ((Track) -> Unit)?) {
                     },
                 )
             }
-            AddToSpotifyMenuItem(track) { expanded = false }
+            AddToPlaylistMenuItem(track) { expanded = false }
         }
     }
 }

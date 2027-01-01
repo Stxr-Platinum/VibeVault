@@ -2,6 +2,7 @@ package com.vibevault.app.core.updater
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -44,5 +45,14 @@ class UpdateManagerTest {
         assertTrue(isNewerVersion("1.10", "1.9.5"))
         assertFalse(isNewerVersion("1.0", "1.0.0"))
         assertFalse(isNewerVersion("1.0.9", "1.1.0"))
+    }
+
+    @Test
+    fun `announces only a release that can be installed`() {
+        val release = parseRelease(json("v1.2.0"))
+        assertEquals(release, UpdateState.Available(release).newRelease)
+        assertEquals(release, UpdateState.Failed("Download failed", release).newRelease)
+        assertNull(UpdateState.UpToDate(release).newRelease)
+        assertNull(UpdateState.Failed("No connection").newRelease)
     }
 }

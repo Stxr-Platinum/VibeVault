@@ -1,5 +1,6 @@
 package com.vibevault.app.ui.screens.player
 
+import com.vibevault.app.ui.components.LocalAddToPlaylist
 import android.database.ContentObserver
 import android.media.AudioManager
 import android.os.Handler
@@ -20,8 +21,6 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -67,7 +66,6 @@ import coil.request.ImageRequest
 import coil.request.SuccessResult
 import com.vibevault.app.constants.*
 import com.vibevault.app.ui.components.BitChordThinSlider
-import com.vibevault.app.ui.components.FloatingFrostedDialog
 import com.vibevault.app.ui.components.StartingSpinner
 import com.vibevault.app.ui.icons.BitChordIcons
 import com.vibevault.app.ui.obsidian.LiquidPopupState
@@ -113,13 +111,13 @@ fun PlayerScreen(
     val isMuted by viewModel.isMuted.collectAsStateWithLifecycle()
 
     var showPlaylistMenu by remember { mutableStateOf(false) }
-    var showAddToPlaylistDialog by remember { mutableStateOf(false) }
+    val addToPlaylist = LocalAddToPlaylist.current
     var showQueueSheet by remember { mutableStateOf(false) }
     var showSleepTimerDialog by remember { mutableStateOf(false) }
     var showLyricsSheet by remember { mutableStateOf(false) }
     var showInlineLyrics by remember { mutableStateOf(false) }
     var showSongDetailsDialog by remember { mutableStateOf(false) }
-    var showEqualizerDialog by remember { mutableStateOf(false) }
+    var showEqualizer by remember { mutableStateOf(false) }
     var localIsLiked by remember(currentTrack?.id, currentTrack?.isLiked) {
         mutableStateOf(currentTrack?.isLiked ?: false)
     }
@@ -128,7 +126,6 @@ fun PlayerScreen(
     val currentIndex by viewModel.currentIndex.collectAsStateWithLifecycle()
     val shuffleModeEnabled by viewModel.shuffleModeEnabled.collectAsStateWithLifecycle()
     val repeatMode by viewModel.repeatMode.collectAsStateWithLifecycle()
-    val playlists by viewModel.playlists.collectAsStateWithLifecycle()
     val lyricsList by viewModel.lyricsList.collectAsStateWithLifecycle()
     val isLoadingLyrics by viewModel.isLoadingLyrics.collectAsStateWithLifecycle()
     val obsidianLyricsState by viewModel.obsidianLyricsState.collectAsStateWithLifecycle()
@@ -163,6 +160,7 @@ fun PlayerScreen(
     val bottomOptionsButton = remember { LiquidTrigger(PopupAnchor.BOTTOM_CENTER) }
     val queueButton = remember { LiquidTrigger(PopupAnchor.BOTTOM_CENTER) }
     val optionsPopup = remember { LiquidPopupState(topOptionsButton) }
+    val equalizerPopup = remember { LiquidPopupState(topOptionsButton) }
     val queuePopup = remember { LiquidPopupState(queueButton) }
     val openOptions = { button: LiquidTrigger ->
         optionsPopup.trigger = button
@@ -242,112 +240,6 @@ fun PlayerScreen(
         }
     }
 
-    if (showAddToPlaylistDialog && currentTrack != null) {
-        var showCreateDialog by remember { mutableStateOf(false) }
-        var newPlaylistName by remember { mutableStateOf("") }
-        val addContext = LocalContext.current
-
-        if (showCreateDialog) {
-            FloatingFrostedDialog(onDismissRequest = { showCreateDialog = false; newPlaylistName = "" }) {
-                Column(Modifier.padding(24.dp)) {
-                    Text("Create Playlist", color = Color.White, style = MaterialTheme.typography.headlineSmall)
-                    Spacer(Modifier.height(16.dp))
-                    OutlinedTextField(
-                        value = newPlaylistName,
-                        onValueChange = { newPlaylistName = it },
-                        placeholder = { Text("Playlist name") },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedTextColor = Color.White,
-                            unfocusedTextColor = Color.White,
-                            focusedContainerColor = Color.Transparent,
-                            unfocusedContainerColor = Color.Transparent,
-                            cursorColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
-                            focusedBorderColor = androidx.compose.material3.MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = Color.Gray
-                        )
-                    )
-                    Spacer(Modifier.height(24.dp))
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        TextButton(onClick = { showCreateDialog = false; newPlaylistName = "" }) {
-                            Text("Cancel", color = Color.White)
-                        }
-                        TextButton(
-                            onClick = {
-                                if (newPlaylistName.isNotBlank()) {
-                                    viewModel.createPlaylist(newPlaylistName.trim())
-                                    android.widget.Toast.makeText(addContext, "Playlist \"${newPlaylistName.trim()}\" created", android.widget.Toast.LENGTH_SHORT).show()
-                                    newPlaylistName = ""
-                                    showCreateDialog = false
-                                }
-                            },
-                            enabled = newPlaylistName.isNotBlank()
-                        ) {
-                            Text("Create", color = if (newPlaylistName.isNotBlank()) androidx.compose.material3.MaterialTheme.colorScheme.primary else Color.Gray)
-                        }
-                    }
-                }
-            }
-        }
-
-        FloatingFrostedDialog(onDismissRequest = { showAddToPlaylistDialog = false }) {
-            Column(Modifier.padding(vertical = 24.dp)) {
-                Text(
-                    "Add to Playlist",
-                    color = Color.White,
-                    style = MaterialTheme.typography.headlineSmall,
-                    modifier = Modifier.padding(horizontal = 24.dp)
-                )
-                Spacer(Modifier.height(8.dp))
-                LazyColumn(modifier = Modifier.weight(1f, fill = false).padding(horizontal = 8.dp)) {
-                    item {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable { showCreateDialog = true }
-                                .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.Add, contentDescription = null, tint = androidx.compose.material3.MaterialTheme.colorScheme.primary, modifier = Modifier.size(24.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Text("Create new playlist", color = androidx.compose.material3.MaterialTheme.colorScheme.primary, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
-                        }
-                    }
-                    items(playlists, key = { it.id }) { playlist ->
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clickable {
-                                    viewModel.addTrackToPlaylistWithCheck(playlist.id, currentTrack!!.id, addContext)
-                                    showAddToPlaylistDialog = false
-                                }
-                                .padding(16.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Icon(Icons.Default.QueueMusic, contentDescription = null, tint = Color.White.copy(alpha = 0.7f), modifier = Modifier.size(24.dp))
-                            Spacer(Modifier.width(12.dp))
-                            Column {
-                                Text(text = playlist.title, color = Color.White, style = androidx.compose.material3.MaterialTheme.typography.bodyMedium)
-                                Text(text = "${playlist.trackCount} tracks", color = Color.White.copy(alpha = 0.5f), style = androidx.compose.material3.MaterialTheme.typography.bodySmall)
-                            }
-                        }
-                    }
-                    if (playlists.isEmpty()) {
-                        item {
-                            Text("No playlists available", color = Color.Gray, modifier = Modifier.padding(16.dp))
-                        }
-                    }
-                }
-                TextButton(
-                    onClick = { showAddToPlaylistDialog = false },
-                    modifier = Modifier.align(Alignment.End).padding(horizontal = 24.dp)
-                ) {
-                    Text("Close", color = MaterialTheme.colorScheme.primary)
-                }
-            }
-        }
-    }
-
     LaunchedEffect(trackId) {
         if (trackId != null && currentTrack?.id != trackId) {
             viewModel.playTrack(trackId)
@@ -379,14 +271,15 @@ fun PlayerScreen(
         translationY = size.height * 0.12f * lp
     }
 
-    val popupVisible = showQueueSheet || showPlaylistMenu
+    val popupVisible = showQueueSheet || showPlaylistMenu || showEqualizer
+    val optionsIcon = if (useNewPlayerDesign && !useMinimalisticPlayerDesign) Icons.Default.MoreVert else Icons.Rounded.MoreHoriz
     Box(Modifier.fillMaxSize()) {
     Scaffold(
         modifier = Modifier
             .fillMaxSize()
             .then(if (popupVisible) Modifier.clearAndSetSemantics {} else Modifier)
             // Only while a popup needs it: capturing the whole player costs time in every frame.
-            .then(if (popupVisible || queuePopup.mounted || optionsPopup.mounted) Modifier.backdropSource(popupHazeState) else Modifier)
+            .then(if (popupVisible || queuePopup.mounted || optionsPopup.mounted || equalizerPopup.mounted) Modifier.backdropSource(popupHazeState) else Modifier)
     ) { innerPadding ->
         Box(
             modifier = Modifier
@@ -688,7 +581,7 @@ fun PlayerScreen(
                             val iconColor = Color.White
                             
                             FilledIconButton(
-                                onClick = { showAddToPlaylistDialog = true },
+                                onClick = { addToPlaylist(track) },
                                 shape = shareShape,
                                 colors = IconButtonDefaults.filledIconButtonColors(
                                     containerColor = buttonColor,
@@ -1602,7 +1495,7 @@ fun PlayerScreen(
         visible = showPlaylistMenu,
         popup = optionsPopup,
         hazeState = popupHazeState,
-        triggerIcon = if (useNewPlayerDesign && !useMinimalisticPlayerDesign) Icons.Default.MoreVert else Icons.Rounded.MoreHoriz,
+        triggerIcon = optionsIcon,
         track = track,
         isLiked = localIsLiked,
         onToggleLike = {
@@ -1619,13 +1512,11 @@ fun PlayerScreen(
             onAlbumClick(albumTarget)
         },
         onOpenEqualizer = {
-            showEqualizerDialog = true
+            equalizerPopup.trigger = optionsPopup.trigger
+            showEqualizer = true
         },
         onAddToPlaylist = {
-            showAddToPlaylistDialog = true
-        },
-        onPlayNext = { t ->
-            viewModel.playNext(t)
+            addToPlaylist(track)
         },
         onAddToQueue = { t ->
             viewModel.addToQueue(t)
@@ -1661,18 +1552,22 @@ fun PlayerScreen(
     }
 
     if (showSongDetailsDialog) {
+        val playbackSource by viewModel.playbackSource.collectAsStateWithLifecycle()
         SongDetailsDialog(
             track = track,
+            playbackSource = playbackSource,
             onDismiss = { showSongDetailsDialog = false }
         )
     }
 
-    if (showEqualizerDialog) {
-        EqualizerModalDialog(
-            track = track,
-            onDismiss = { showEqualizerDialog = false }
-        )
-    }
+    EqualizerPanel(
+        // It grows out of the same button, so the menu has to be back in it first.
+        visible = showEqualizer && !optionsPopup.mounted,
+        popup = equalizerPopup,
+        hazeState = popupHazeState,
+        triggerIcon = optionsIcon,
+        onDismiss = { showEqualizer = false }
+    )
 }
 
 fun formatTime(ms: Long): String {

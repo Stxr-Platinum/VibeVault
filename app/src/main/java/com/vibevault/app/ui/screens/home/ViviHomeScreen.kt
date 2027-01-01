@@ -1,5 +1,8 @@
 package com.vibevault.app.ui.screens.home
 
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Upgrade
+import com.vibevault.app.ui.components.UpdateButton
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.RepeatMode
@@ -768,6 +771,11 @@ fun ViviHomeScreen(
                 }
             },
             actions = {
+                UpdateButton { description, onClick ->
+                    IconButton(onClick = onClick) {
+                        Icon(Icons.Rounded.Upgrade, description, tint = MaterialTheme.colorScheme.primary)
+                    }
+                }
                 IconButton(
                     onClick = {
                         if (isSpotifyConnected) {

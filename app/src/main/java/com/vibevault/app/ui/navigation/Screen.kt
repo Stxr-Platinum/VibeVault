@@ -30,7 +30,8 @@ sealed class Screen(
         fun createRoute(artistName: String) = "artist/${android.net.Uri.encode(artistName)}"
     }
     data object PlaylistDetail : Screen("playlist_detail/{playlistId}", "Playlist") {
-        fun createRoute(playlistId: String) = "playlist_detail/${android.net.Uri.encode(playlistId)}"
+        /** Search names its playlists "playlist:<id>"; the page needs the bare id. */
+        fun createRoute(playlistId: String) = "playlist_detail/${android.net.Uri.encode(playlistId.removePrefix("playlist:"))}"
     }
     data object Album : Screen("album/{albumId}", "Album") {
         fun createRoute(albumId: String) = "album/${android.net.Uri.encode(albumId)}"

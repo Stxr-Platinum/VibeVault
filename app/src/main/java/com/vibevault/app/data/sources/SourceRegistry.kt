@@ -59,6 +59,13 @@ internal fun sourcesIn(prefs: Preferences): List<SourceConfig> {
     return all.sortedBy { order.indexOf(it.id) }
 }
 
+/** What song details call the source [id]; null when no source with that id is left. */
+internal fun List<SourceConfig>.playbackLabel(id: String): String? = when (id) {
+    JIOSAAVN_SOURCE -> "stream"
+    YOUTUBE_SOURCE -> "YouTube"
+    else -> find { it.id == id }?.displayName
+}
+
 /** The same address however it was typed. */
 internal fun canonicalUrl(raw: String): String {
     val url = AddonClient.normalizeStoredUrl(raw)

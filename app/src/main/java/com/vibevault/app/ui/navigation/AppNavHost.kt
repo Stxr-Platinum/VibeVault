@@ -29,11 +29,12 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.unit.dp
 import com.vibevault.app.constants.HomeLayoutMode
 import com.vibevault.app.constants.HomeLayoutModeKey
-import com.vibevault.app.ui.components.AddToSpotifyHost
+import com.vibevault.app.ui.components.AddToPlaylistHost
 import com.vibevault.app.ui.components.FloatingFrostedBottomSheet
 import com.vibevault.app.ui.components.LocalBottomBarPadding
 import com.vibevault.app.ui.immersive.motion.ImmersiveMotion
@@ -51,6 +52,7 @@ import com.vibevault.app.ui.screens.library.LibraryScreen
 import com.vibevault.app.ui.screens.liked.LikedSongsScreen
 import com.vibevault.app.ui.screens.login.LoginScreen
 import com.vibevault.app.ui.screens.player.PlayerScreen
+import com.vibevault.app.ui.screens.search.RowPlayback
 import com.vibevault.app.ui.screens.search.SearchRequest
 import com.vibevault.app.ui.screens.search.SearchScreen
 import com.vibevault.app.ui.viewmodel.PlayerViewModel
@@ -66,7 +68,7 @@ fun AppNavHost(
     onReplayStoryOpenChange: (Boolean) -> Unit = {}
 ) {
     val reduceState = rememberUpdatedState(rememberReduceMotion())
-    AddToSpotifyHost { NavHost(
+    AddToPlaylistHost { NavHost(
         navController = navController,
         startDestination = startDestination,
         modifier = Modifier.fillMaxSize(),
@@ -189,8 +191,10 @@ fun AppNavHost(
             )
         }
         composable(Screen.Search.route) {
+            val playback = rowPlayback(playerViewModel)
             SearchScreen(
                 request = searchRequest,
+                playback = playback,
                 onTrackClick = { trackId, context ->
                     playerViewModel.playTrack(trackId, context)
                     navController.navigate(Screen.Player.createRoute(trackId))
@@ -231,7 +235,16 @@ fun AppNavHost(
             }
             com.vibevault.app.ui.screens.search.OnlineSearchScreen(
                 query = query,
+                playback = rowPlayback(playerViewModel),
                 onBack = { navController.popBackStack() },
+                onEditQuery = {
+                    searchRequest.value = SearchRequest.TYPE
+                    navController.popBackStack(Screen.Search.route, inclusive = false)
+                },
+                onNewQuery = {
+                    searchRequest.value = SearchRequest.TYPE_NEW
+                    navController.popBackStack(Screen.Search.route, inclusive = false)
+                },
                 onTrackClick = { trackId, tracks ->
                     playerViewModel.playTrack(trackId, tracks)
                     navController.navigate(Screen.Player.createRoute(trackId))
@@ -479,8 +492,14 @@ fun AppNavHost(
         }
         composable(Screen.Artist.route) { backStackEntry ->
             val artistName = backStackEntry.arguments?.getString("artistName") ?: ""
+            val currentTrack by playerViewModel.currentTrack.collectAsStateWithLifecycle()
+            val isPlaying by playerViewModel.isPlaying.collectAsStateWithLifecycle()
             ArtistScreen(
                 artistName = artistName,
+                currentTrackId = currentTrack?.id,
+                isPlaying = isPlaying,
+                onTogglePlay = playerViewModel::togglePlayPause,
+                onAddToQueue = playerViewModel::addToQueue,
                 onBack = { navController.popBackStack() },
                 onTrackClick = { trackId, context ->
                     playerViewModel.playTrack(trackId, context)
@@ -600,3 +619,9 @@ tailrec fun android.content.Context.findActivity(): android.app.Activity? = when
     else -> null
 }
 
+@Composable
+private fun rowPlayback(playerViewModel: PlayerViewModel): RowPlayback {
+    val track by playerViewModel.currentTrack.collectAsStateWithLifecycle()
+    val isPlaying by playerViewModel.isPlaying.collectAsStateWithLifecycle()
+    return RowPlayback(track?.id, isPlaying, playerViewModel::togglePlayPause)
+}

@@ -40,6 +40,8 @@ class QueueManager @Inject constructor(
 
     private val originalQueue = mutableListOf<Track>()
     private val currentQueue = mutableListOf<Track>()
+    /** What the listener added by hand, as the very instances in [currentQueue]. */
+    private var userQueued = emptyList<Track>()
 
     private val _currentIndex = MutableStateFlow(-1)
     override val currentIndex: StateFlow<Int> = _currentIndex.asStateFlow()
@@ -126,7 +128,9 @@ class QueueManager @Inject constructor(
                         listOf(current) + status.items
                     }
                     val finalIndex = if (matchingIndex >= 0) matchingIndex else 0
-                    setQueueInternal(finalItems, finalIndex)
+                    // Songs added while the rest was still loading stay next.
+                    val added = waitingUserTracks()
+                    setQueueInternal(finalItems.take(finalIndex + 1) + added + finalItems.drop(finalIndex + 1), finalIndex, added)
                 } else {
                     setQueueInternal(status.items, status.mediaItemIndex)
                 }
@@ -136,32 +140,33 @@ class QueueManager @Inject constructor(
         }
     }
 
-    fun setQueue(tracks: List<Track>, startIndex: Int, shuffle: Boolean? = null) {
+    /** [keepQueued]: the same queue sent again (a room), so what was added by hand keeps its place. */
+    fun setQueue(tracks: List<Track>, startIndex: Int, shuffle: Boolean? = null, keepQueued: Boolean = false) {
         if (shuffle != null) {
             _shuffleModeEnabled.value = shuffle
         }
         val listQueue = ListQueue(items = tracks, startIndex = startIndex)
         activeQueue = listQueue
         observeRadioChips(listQueue)
-        setQueueInternal(tracks, startIndex)
+        setQueueInternal(tracks, startIndex, if (keepQueued) waitingUserTracks() else emptyList())
     }
 
-    private fun setQueueInternal(tracks: List<Track>, startIndex: Int) {
+    private fun waitingUserTracks(): List<Track> =
+        currentQueue.drop(_currentIndex.value + 1).filter { track -> userQueued.any { it === track } }
+
+    private fun setQueueInternal(tracks: List<Track>, startIndex: Int, queued: List<Track> = emptyList()) {
         if (tracks.isEmpty()) return
 
         val validIndex = startIndex.coerceIn(0, tracks.size - 1)
         val selectedTrack = tracks[validIndex]
+        userQueued = tracks.drop(validIndex + 1).filter { track -> queued.any { it.id == track.id } }.distinctBy { it.id }
 
         originalQueue.clear()
         originalQueue.addAll(tracks)
 
         currentQueue.clear()
         if (_shuffleModeEnabled.value) {
-            val shuffled = originalQueue.toMutableList()
-            shuffled.remove(selectedTrack)
-            shuffled.shuffle()
-            currentQueue.add(selectedTrack)
-            currentQueue.addAll(shuffled)
+            currentQueue.addAll(shuffledAfter(originalQueue, selectedTrack, userQueued))
             _currentIndex.value = 0
         } else {
             currentQueue.addAll(originalQueue)
@@ -370,16 +375,13 @@ class QueueManager @Inject constructor(
 
     fun toggleShuffle() {
         val currentTrack = _currentTrack.value ?: return
+        val queued = waitingUserTracks()
         val newShuffleState = !_shuffleModeEnabled.value
         _shuffleModeEnabled.value = newShuffleState
 
         currentQueue.clear()
         if (newShuffleState) {
-            val shuffled = originalQueue.toMutableList()
-            shuffled.remove(currentTrack)
-            shuffled.shuffle()
-            currentQueue.add(currentTrack)
-            currentQueue.addAll(shuffled)
+            currentQueue.addAll(shuffledAfter(originalQueue, currentTrack, queued))
             _currentIndex.value = 0
         } else {
             currentQueue.addAll(originalQueue)
@@ -472,6 +474,8 @@ class QueueManager @Inject constructor(
     fun syncExternalTrack(track: Track) {
         val index = currentQueue.indexOfFirst { it.id == track.id }
         if (index >= 0) {
+            val old = currentQueue[index]
+            userQueued = userQueued.map { if (it === old) track else it }
             currentQueue[index] = track
             val origIdx = originalQueue.indexOfFirst { it.id == track.id }
             if (origIdx >= 0) {
@@ -497,36 +501,23 @@ class QueueManager @Inject constructor(
         debugLog()
     }
 
-    fun appendTrack(track: Track) {
-        val wasEmpty = currentQueue.isEmpty()
-
-        if (wasEmpty) {
-            originalQueue.add(track)
-            currentQueue.add(track)
+    /**
+     * "Add to queue": right after the current song, below what was added before it.
+     * [skipIfWaiting]: a room can send the same song twice (a suggestion and its approval).
+     */
+    fun addToQueue(track: Track, skipIfWaiting: Boolean = false) {
+        if (skipIfWaiting && waitingUserTracks().any { it.id == track.id }) return
+        val added = track.copy() // its own instance, so the same song elsewhere in the queue is not taken for it
+        if (currentQueue.isEmpty()) {
+            originalQueue.add(added)
+            currentQueue.add(added)
             _currentIndex.value = 0
-            updateState()
         } else {
-            val insertIndex = _currentIndex.value + 1
-            originalQueue.add(insertIndex.coerceAtMost(originalQueue.size), track)
-            currentQueue.add(insertIndex.coerceAtMost(currentQueue.size), track)
+            originalQueue.add(queueInsertIndex(originalQueue, originalQueue.indexOf(_currentTrack.value), userQueued), added)
+            currentQueue.add(queueInsertIndex(currentQueue, _currentIndex.value, userQueued), added)
+            userQueued = userQueued + added
         }
-
-        _queueState.value = currentQueue.toList()
-        debugLog()
-    }
-
-    fun addToQueueEnd(track: Track) {
-        val wasEmpty = currentQueue.isEmpty()
-        if (wasEmpty) {
-            originalQueue.add(track)
-            currentQueue.add(track)
-            _currentIndex.value = 0
-            updateState()
-        } else {
-            originalQueue.add(track)
-            currentQueue.add(track)
-        }
-        _queueState.value = currentQueue.toList()
+        updateState()
         debugLog()
     }
 
@@ -551,7 +542,8 @@ class QueueManager @Inject constructor(
         if (index in currentQueue.indices) {
             val trackToRemove = currentQueue[index]
             currentQueue.removeAt(index)
-            originalQueue.remove(trackToRemove)
+            val original = originalQueue.indexOfFirst { it === trackToRemove }
+            if (original >= 0) originalQueue.removeAt(original) else originalQueue.remove(trackToRemove)
 
             if (index < _currentIndex.value) {
                 _currentIndex.value -= 1
@@ -585,4 +577,15 @@ class QueueManager @Inject constructor(
             sessionManager.lastPlayedPositionMs = 0L
         }
     }
+}
+
+/** Where the next song added by hand goes: below the last one still waiting, or right after the current song. */
+internal fun queueInsertIndex(queue: List<Track>, current: Int, userQueued: List<Track>): Int =
+    (queue.indices.lastOrNull { i -> i > current && userQueued.any { it === queue[i] } } ?: current).coerceIn(-1, queue.lastIndex) + 1
+
+/** Shuffle touches the rest of the queue only: the current song and what was added by hand stay on top. */
+internal fun shuffledAfter(queue: List<Track>, current: Track, userQueued: List<Track>): List<Track> {
+    val rest = queue.filterNot { track -> userQueued.any { it === track } }.toMutableList()
+    rest.remove(current)
+    return listOf(current) + userQueued + rest.shuffled()
 }

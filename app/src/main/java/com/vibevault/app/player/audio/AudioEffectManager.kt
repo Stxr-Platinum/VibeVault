@@ -161,6 +161,8 @@ object AudioEffectManager {
     private fun loadPreferences() {
         val p = prefs ?: return
         _eqEnabled.value = p.getBoolean("eq_enabled", true)
+        _toneEnabled.value = p.getBoolean("tone_enabled", true)
+        _limiterEnabled.value = p.getBoolean("limiter_enabled", true)
         _preampGain.value = p.getFloat("preamp_gain", 0.0f)
         _bassLevel.value = p.getFloat("bass_level", 40f)
         _trebleLevel.value = p.getFloat("treble_level", 0f)
@@ -271,14 +273,6 @@ object AudioEffectManager {
             prefs?.edit()?.putFloat("band_$index", gain)?.putString("preset_name", "Custom")?.apply()
             activeProcessors.forEach { it.setBandGains(list) }
         }
-    }
-
-    fun setAllBandGains(gains: List<Float>) {
-        _bandGains.value = gains
-        val editor = prefs?.edit()
-        gains.forEachIndexed { i, g -> editor?.putFloat("band_$i", g) }
-        editor?.apply()
-        activeProcessors.forEach { it.setBandGains(gains) }
     }
 
     fun setPreset(name: String, gains: List<Float>) {
@@ -450,7 +444,9 @@ object AudioEffectManager {
 
     fun resetAll() {
         setPreampGain(0f)
-        setAllBandGains(listOf(0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f, 0f))
+        setPreset("Flat", List(10) { 0f })
+        setToneEnabled(true)
+        setLimiterEnabled(true)
         setBass(40f)
         setTreble(0f)
         setBalance(0f)

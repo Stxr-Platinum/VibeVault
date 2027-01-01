@@ -30,6 +30,13 @@ interface MusicRepository {
     /** Get tracks by artist name. */
     fun getTracksByArtist(artistName: String): Flow<List<Track>>
 
+    /** Spotify's artist page; null when Spotify is not connected or has no answer. */
+    suspend fun getSpotifyArtist(nameOrId: String): com.vibevault.app.domain.model.SpotifyArtistPage?
+
+    suspend fun isFollowingOnSpotify(artistId: String): Boolean
+
+    suspend fun setFollowingOnSpotify(artistId: String, following: Boolean): Result<Unit>
+
     /** Get artist top songs via iTunes API. */
     suspend fun getArtistTopSongs(artistName: String): Result<List<Track>>
 

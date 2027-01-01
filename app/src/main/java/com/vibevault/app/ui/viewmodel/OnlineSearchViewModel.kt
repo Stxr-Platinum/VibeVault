@@ -22,15 +22,25 @@ import com.vibevault.app.data.spotify.strictSpotifyOnly
 import com.vibevault.app.domain.model.Track
 import com.vibevault.app.domain.repository.MusicRepository
 import com.vibevault.app.extensions.toTrack
+import com.vibevault.app.ui.screens.search.SPOTIFY_SECTION
 import com.vibevault.app.ui.screens.search.SearchCache
 import com.vibevault.app.ui.screens.search.SearchHistoryManager
 import com.vibevault.app.ui.screens.search.toHistoryItem
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 import java.net.URLDecoder
 import javax.inject.Inject
+
+private const val SPOTIFY_TIMEOUT_MS = 4_000L
+private const val YOUTUBE_TIMEOUT_MS = 12_000L
 
 data class ItemsPage(
     val items: List<YTItem>,
@@ -61,56 +71,70 @@ class OnlineSearchViewModel @Inject constructor(
     private val cacheKey get() = if (spotifyConnected) "spotify:$query" else query
 
     private suspend fun spotifySongs(): List<Track> =
-        if (spotifyConnected) musicRepository.searchOnline(query).getOrNull().orEmpty().strictSpotifyOnly(true) else emptyList()
+        if (!spotifyConnected) emptyList()
+        else withTimeoutOrNull(SPOTIFY_TIMEOUT_MS) { musicRepository.searchOnline(query).getOrNull() }.orEmpty().strictSpotifyOnly(true)
 
-    fun rememberOpened(item: YTItem) = searchHistory.add(item.toHistoryItem())
+    /** Lists that could not be loaded, by filter. */
+    val failed = mutableStateMapOf<String, Boolean>()
+    var moreFailed by mutableStateOf(false)
+        private set
+    private val retries = MutableStateFlow(0)
+    private var moreJob: Job? = null
+
+    fun retry() {
+        retries.value++
+    }
+
+    fun rememberPlayed(song: SongItem) = searchHistory.add(song.toHistoryItem())
 
     init {
         viewModelScope.launch {
-            filter.collect { currentFilter ->
-                val filterKey = currentFilter?.value ?: "all"
-                if (currentFilter == null) {
-                    val cachedSummary = SearchCache.getOnlineSummary(cacheKey)
-                    if (cachedSummary != null && summaryPage == null) {
-                        summaryPage = cachedSummary
-                    }
-                    val spotify = spotifySongs()
-                    YouTube.searchSummary(query).recoverCatching { error ->
-                        if (spotify.isEmpty()) throw error else SearchSummaryPage(emptyList())
-                    }.onSuccess { found ->
-                        val searchSummaryPage = withSpotifyFirst(found, spotify, spotifyConnected)
-                        if (summaryPage != searchSummaryPage) {
-                            summaryPage = searchSummaryPage
-                        }
-                        SearchCache.saveOnlineSummary(cacheKey, searchSummaryPage)
-                        searchSummaryPage.summaries.firstOrNull()?.items?.firstOrNull()?.thumbnail?.let {
-                            searchHistory.setQueryArtwork(query, it)
-                        }
-                    }.onFailure {
-                        it.printStackTrace()
-                    }
-                } else {
-                    val cachedTab = SearchCache.getOnlineTab(cacheKey, filterKey)
-                    if (cachedTab != null && viewStateMap[filterKey] == null) {
-                        viewStateMap[filterKey] = cachedTab
-                    }
-                    val songsTab = currentFilter == YouTube.SearchFilter.FILTER_SONG
-                    val spotify = if (songsTab) spotifySongs() else emptyList()
-                    YouTube.search(query, currentFilter).onSuccess { searchResult ->
-                        val freshPage = ItemsPage(
-                            items = (if (songsTab) mergeSongs(searchResult.items, spotify, spotifyConnected) else searchResult.items).distinctBy { it.id },
-                            continuation = searchResult.continuation
-                        )
-                        if (viewStateMap[filterKey] != freshPage) {
-                            viewStateMap[filterKey] = freshPage
-                        }
-                        SearchCache.saveOnlineTab(cacheKey, filterKey, freshPage)
-                    }.onFailure {
-                        it.printStackTrace()
-                    }
-                }
+            // Another chip or another try drops the search still running.
+            combine(filter, retries) { currentFilter, _ -> currentFilter }.collectLatest { currentFilter ->
+                val key = currentFilter?.value ?: "all"
+                moreJob?.cancel()
+                moreFailed = false
+                failed.remove(key)
+                val loaded = if (currentFilter == null) loadSummary() else loadTab(currentFilter, key)
+                if (!loaded) failed[key] = true
             }
         }
+    }
+
+    /** Spotify and YouTube are asked at the same time; a slow or broken one never holds back the other for long. */
+    private suspend fun loadSummary(): Boolean = coroutineScope {
+        SearchCache.getOnlineSummary(cacheKey)?.let {
+            summaryPage = it
+            return@coroutineScope true
+        }
+        val youTube = async { withTimeoutOrNull(YOUTUBE_TIMEOUT_MS) { YouTube.searchSummary(query).getOrNull() } }
+        val spotify = spotifySongs()
+        if (summaryPage == null && spotify.isNotEmpty()) summaryPage = withSpotifyFirst(SearchSummaryPage(emptyList()), spotify, spotifyConnected)
+        val found = youTube.await() ?: return@coroutineScope summaryPage != null
+        val page = withSpotifyFirst(found, spotify, spotifyConnected)
+        summaryPage = page
+        // Without Spotify's answer the page is not complete: it is asked again next time.
+        if (!spotifyConnected || spotify.isNotEmpty()) SearchCache.saveOnlineSummary(cacheKey, page)
+        true
+    }
+
+    private suspend fun loadTab(currentFilter: YouTube.SearchFilter, key: String): Boolean = coroutineScope {
+        SearchCache.getOnlineTab(cacheKey, key)?.let {
+            if (viewStateMap[key] == null) viewStateMap[key] = it
+            return@coroutineScope true
+        }
+        val songsTab = currentFilter == YouTube.SearchFilter.FILTER_SONG
+        val youTube = async { withTimeoutOrNull(YOUTUBE_TIMEOUT_MS) { YouTube.search(query, currentFilter).getOrNull() } }
+        val spotify = if (songsTab) spotifySongs() else emptyList()
+        if (viewStateMap[key] == null && spotify.isNotEmpty()) viewStateMap[key] = ItemsPage(mergeSongs(emptyList(), spotify, spotifyConnected), null)
+        val found = youTube.await() ?: return@coroutineScope viewStateMap[key] != null
+        val page = ItemsPage(
+            items = (if (songsTab) mergeSongs(found.items, spotify, spotifyConnected) else found.items).distinctBy { it.id },
+            continuation = found.continuation
+        )
+        viewStateMap[key] = page
+        if (!songsTab || !spotifyConnected || spotify.isNotEmpty()) SearchCache.saveOnlineTab(cacheKey, key, page)
+        true
     }
 
     fun loadMore() {
@@ -119,16 +143,18 @@ class OnlineSearchViewModel @Inject constructor(
         val currentPage = viewStateMap[filterKey] ?: return
         val continuation = currentPage.continuation ?: return
         
-        viewModelScope.launch {
-            YouTube.searchContinuation(continuation)
-                .onSuccess { result ->
-                    viewStateMap[filterKey] = ItemsPage(
-                        items = (currentPage.items + result.items.filterNot { it is SongItem && isOnSpotify(it, currentPage.items) }).distinctBy { it.id },
-                        continuation = result.continuation
-                    )
-                }.onFailure {
-                    it.printStackTrace()
-                }
+        if (moreJob?.isActive == true) return
+        moreFailed = false
+        moreJob = viewModelScope.launch {
+            val result = withTimeoutOrNull(YOUTUBE_TIMEOUT_MS) { YouTube.searchContinuation(continuation).getOrNull() }
+            if (result == null) {
+                moreFailed = true
+                return@launch
+            }
+            viewStateMap[filterKey] = ItemsPage(
+                items = (currentPage.items + result.items.filterNot { it is SongItem && isOnSpotify(it, currentPage.items) }).distinctBy { it.id },
+                continuation = result.continuation
+            )
         }
     }
 }
@@ -157,11 +183,11 @@ private fun isOnSpotify(song: SongItem, shown: List<YTItem>): Boolean {
 
 internal fun withSpotifyFirst(page: SearchSummaryPage, spotify: List<Track>, connected: Boolean): SearchSummaryPage {
     if (!connected || spotify.isEmpty()) return page
-    val known = spotify.map { it.id }.toSet()
+    val first = SearchSummary(SPOTIFY_SECTION, spotify.map { it.toSongItem() })
     val others = page.summaries.mapNotNull { summary ->
         // Songs Spotify has too are already in the first section.
-        val items = mergeSongs(summary.items, spotify, connected = true).filter { it.id !in known }
+        val items = summary.items.filterNot { it is SongItem && isOnSpotify(it, first.items) }
         if (items.isEmpty()) null else summary.copy(items = items)
     }
-    return SearchSummaryPage(listOf(SearchSummary("Spotify", spotify.map { it.toSongItem() })) + others)
+    return SearchSummaryPage(listOf(first) + others)
 }

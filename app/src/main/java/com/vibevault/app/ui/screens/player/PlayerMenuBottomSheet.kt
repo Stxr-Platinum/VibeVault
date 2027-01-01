@@ -55,7 +55,6 @@ import androidx.compose.ui.unit.sp
 import coil.compose.AsyncImage
 import com.vibevault.app.R
 import com.vibevault.app.domain.model.Track
-import com.vibevault.app.ui.components.LocalAddToSpotify
 import com.vibevault.app.ui.obsidian.LiquidPopup
 import com.vibevault.app.ui.obsidian.LiquidPopupState
 import dev.chrisbanes.haze.HazeState
@@ -82,7 +81,6 @@ fun PlayerMenuBottomSheet(
     onViewAlbum: (String) -> Unit,
     onOpenEqualizer: () -> Unit,
     onAddToPlaylist: () -> Unit,
-    onPlayNext: (Track) -> Unit,
     onAddToQueue: (Track) -> Unit,
     onShowDetails: () -> Unit,
     sleepTimerActive: Boolean,
@@ -156,6 +154,7 @@ fun PlayerMenuBottomSheet(
                         onStop = thenClose(onStopSleepTimer)
                     )
                     OptionsPage.MAIN -> {
+                        SongRow(track, isLiked, onToggleLike)
                         MenuItemRow(
                             icon = rememberVectorPainter(if (sleepTimerActive) Icons.Rounded.Close else Icons.Rounded.Bedtime),
                             title = if (sleepTimerActive) "Cancel Sleep Timer" else "Sleep Timer",
@@ -205,7 +204,6 @@ fun PlayerMenuBottomSheet(
                             modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
                         )
 
-                        SongRow(track, isLiked, onToggleLike)
                         MenuItemRow(
                             icon = painterResource(R.drawable.person),
                             title = "View Artist",
@@ -224,21 +222,6 @@ fun PlayerMenuBottomSheet(
                             icon = painterResource(R.drawable.playlist_add),
                             title = "Add to Playlist",
                             onClick = thenClose(onAddToPlaylist)
-                        )
-                        LocalAddToSpotify.current?.let { addToSpotify ->
-                            MenuItemRow(
-                                icon = painterResource(R.drawable.spotify),
-                                title = "Add to Spotify Playlist",
-                                onClick = thenClose { addToSpotify(track) }
-                            )
-                        }
-                        MenuItemRow(
-                            icon = painterResource(R.drawable.queue_music),
-                            title = "Play Next",
-                            onClick = thenClose {
-                                onPlayNext(track)
-                                Toast.makeText(context, "Playing next in queue", Toast.LENGTH_SHORT).show()
-                            }
                         )
                         MenuItemRow(
                             icon = painterResource(R.drawable.add),
@@ -299,9 +282,7 @@ private fun SongRow(track: Track, isLiked: Boolean, onToggleLike: () -> Unit) {
             Text(
                 text = track.title,
                 style = MaterialTheme.typography.titleMedium,
-                color = Color.White,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                color = Color.White
             )
             Text(
                 text = track.artist,

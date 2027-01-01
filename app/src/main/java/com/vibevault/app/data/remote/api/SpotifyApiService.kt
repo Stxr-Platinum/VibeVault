@@ -85,7 +85,7 @@ class SpotifyApiService @Inject constructor(
 
     suspend fun artistOverview(artistId: String): Result<SpotifyArtistOverview> = call {
         runCatching {
-            metadata.resolve("artist:$artistId", SpotifyArtistOverview.serializer(), DAY) { Spotify.artistOverview(artistId).getOrThrow() }
+            metadata.resolve("artistpage:$artistId", SpotifyArtistOverview.serializer(), DAY) { Spotify.artistOverview(artistId).getOrThrow() }
         }
     }
 
@@ -165,6 +165,10 @@ class SpotifyApiService @Inject constructor(
     /** The account's Liked Songs, newest first. */
     suspend fun getLikedSongs(offset: Int, limit: Int = 50): Result<List<SpotifyTrackDto>> =
         call { Spotify.likedSongs(limit = limit, offset = offset) }.map { page -> page.items.filter { it.track.isSong() }.map { it.track.toDto() } }
+
+    suspend fun isFollowing(artistId: String): Result<Boolean> = call { Spotify.isFollowing(artistId) }
+
+    suspend fun setFollowing(artistId: String, following: Boolean): Result<Unit> = call { Spotify.setFollowing(artistId, following) }
 
     suspend fun setSaved(trackId: String, saved: Boolean): Result<Unit> = call { Spotify.setSaved(listOf(trackId), saved) }
 

@@ -52,6 +52,7 @@ import com.vibevault.app.R
 import com.vibevault.app.core.updater.AppRelease
 import com.vibevault.app.core.updater.UpdateManager
 import com.vibevault.app.core.updater.UpdateState
+import com.vibevault.app.core.updater.newRelease
 import com.vibevault.app.ui.components.FrostedTopBarScaffold
 import com.vibevault.app.ui.components.LocalBottomBarPadding
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -76,13 +77,7 @@ fun CheckUpdateScreen(
         if (updater.state.value !is UpdateState.Ready) updater.check()
     }
 
-    val newRelease = when (val s = state) {
-        is UpdateState.Available -> s.release
-        is UpdateState.Downloading -> s.release
-        is UpdateState.Ready -> s.release
-        is UpdateState.Failed -> s.release
-        else -> null
-    }
+    val newRelease = state.newRelease
     val release = newRelease ?: (state as? UpdateState.UpToDate)?.release
 
     FrostedTopBarScaffold(

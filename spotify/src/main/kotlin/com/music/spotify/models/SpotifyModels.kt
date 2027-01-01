@@ -118,6 +118,8 @@ data class SpotifyAlbum(
     val artists: List<SpotifySimpleArtist> = emptyList(),
     val images: List<SpotifyImage> = emptyList(),
     val releaseDate: String? = null,
+    /** ALBUM, SINGLE, EP or COMPILATION; empty when Spotify does not say. */
+    val type: String = "",
 )
 
 @Serializable
@@ -126,6 +128,17 @@ data class SpotifyArtistOverview(
     val topTracks: List<SpotifyTrack>,
     val albums: List<SpotifyAlbum>,
     val relatedArtists: List<SpotifyArtist>,
+    val headerImages: List<SpotifyImage> = emptyList(),
+    val verified: Boolean = false,
+    val monthlyListeners: Long? = null,
+    /** HTML. */
+    val biography: String? = null,
+    /** By track id. */
+    val playCounts: Map<String, Long> = emptyMap(),
+    val discography: List<SpotifyAlbum> = emptyList(),
+    val latest: SpotifyAlbum? = null,
+    val appearsOn: List<SpotifyAlbum> = emptyList(),
+    val playlists: List<SpotifyPlaylist> = emptyList(),
 )
 
 data class SpotifyTopContent(

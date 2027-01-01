@@ -20,13 +20,15 @@ class MainViewModel @Inject constructor(
     private val realtimeListener: RealtimeListener,
     private val syncScheduler: SyncScheduler,
     private val sessionManager: com.vibevault.app.core.session.SessionManager,
-    private val musicRepository: com.vibevault.app.domain.repository.MusicRepository
+    private val musicRepository: com.vibevault.app.domain.repository.MusicRepository,
+    updateManager: com.vibevault.app.core.updater.UpdateManager,
 ) : ViewModel() {
 
     private val _startDestination = MutableStateFlow<String?>(null)
     val startDestination = _startDestination.asStateFlow()
 
     init {
+        updateManager.check()
         viewModelScope.launch {
             var wasLoggedIn = sessionManager.isLoggedIn
             combine(

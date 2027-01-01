@@ -7,7 +7,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 
 /**
  * Exact Immersive tokens ported from `myspoti`'s `ImmersiveTheme.kt`.
@@ -29,6 +32,12 @@ object Immersive {
     val CoverLarge: Shape = RoundedCornerShape(14.dp)
     val Card: Shape = RoundedCornerShape(14.dp)
     val Button: Shape = RoundedCornerShape(14.dp)
+
+    val LargeTitle = TextStyle(color = Text, fontSize = 44.sp, lineHeight = 48.sp, fontWeight = FontWeight.ExtraBold)
+    val Title = TextStyle(color = Text, fontSize = 22.sp, lineHeight = 28.sp, fontWeight = FontWeight.Bold)
+    val Headline = TextStyle(color = Text, fontSize = 20.sp, lineHeight = 25.sp, fontWeight = FontWeight.SemiBold)
+    val Body = TextStyle(color = Text, fontSize = 16.sp, lineHeight = 21.sp)
+    val Subhead = TextStyle(color = TextSecondary, fontSize = 14.sp, lineHeight = 19.sp)
 
     val Gutter = 20.dp
     val RowHeight = 60.dp

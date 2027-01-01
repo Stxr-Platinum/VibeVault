@@ -6,7 +6,9 @@ import com.vibevault.app.core.session.SessionManager
 import com.vibevault.app.data.local.dao.*
 import com.vibevault.app.data.local.entity.*
 import com.vibevault.app.data.mapper.*
+import com.music.spotify.models.SpotifyAlbum
 import com.music.spotify.models.SpotifyArtistOverview
+import com.music.spotify.models.SpotifyImage
 import com.vibevault.app.data.remote.PlaylistRemote
 import com.vibevault.app.data.remote.api.SpotifyApiService
 import com.vibevault.app.data.remote.api.toDto
@@ -182,6 +184,47 @@ class MusicRepositoryImpl @Inject constructor(
         }
         return spotifyApi.artistOverview(id).getOrNull()
     }
+
+    override suspend fun getSpotifyArtist(nameOrId: String): SpotifyArtistPage? {
+        if (!spotifyConnected) return null
+        val page = spotifyArtist(nameOrId) ?: return null
+        val artistName = page.artist.name.ifBlank { nameOrId }
+        fun SpotifyAlbum.toRelease() = ArtistRelease(
+            com.vibevault.app.domain.model.Album(
+                id = "album:$name::${artists.firstOrNull()?.name?.ifBlank { null } ?: artistName}",
+                title = name,
+                artist = artists.joinToString(", ") { it.name }.ifBlank { artistName },
+                coverUrl = images.largest(),
+                releaseDate = releaseDate.orEmpty().take(10),
+            ),
+            type.uppercase(),
+        )
+        val avatar = page.artist.images.largest()
+        val releases = (listOfNotNull(page.latest) + page.albums + page.discography)
+            .distinctBy { it.id }.map { it.toRelease() }.sortedByDescending { it.album.releaseDate }
+        return SpotifyArtistPage(
+            id = page.artist.id,
+            name = artistName,
+            verified = page.verified,
+            monthlyListeners = page.monthlyListeners,
+            biography = page.biography?.let { androidx.core.text.HtmlCompat.fromHtml(it, androidx.core.text.HtmlCompat.FROM_HTML_MODE_COMPACT).toString().trim() }.orEmpty(),
+            headerImage = page.headerImages.largest().ifBlank { avatar },
+            avatarImage = avatar,
+            topTracks = page.topTracks.map { it.toDto() }.toTracks().map { if (it.albumImageUrl.isBlank()) it.copy(albumImageUrl = avatar) else it },
+            playCounts = page.playCounts,
+            latest = page.latest?.toRelease() ?: releases.firstOrNull(),
+            releases = releases,
+            appearsOn = page.appearsOn.map { it.toRelease() },
+            playlists = page.playlists.map { ArtistPlaylist(it.id, it.name, it.owner?.displayName.orEmpty(), it.images.largest()) },
+            relatedArtists = page.relatedArtists.map { Artist(id = it.name, name = it.name, imageUrl = it.images.largest()) },
+        )
+    }
+
+    private fun List<SpotifyImage>.largest(): String = maxByOrNull { (it.width ?: 0) * (it.height ?: 0) }?.url.orEmpty()
+
+    override suspend fun isFollowingOnSpotify(artistId: String): Boolean = spotifyApi.isFollowing(artistId).getOrDefault(false)
+
+    override suspend fun setFollowingOnSpotify(artistId: String, following: Boolean): Result<Unit> = spotifyApi.setFollowing(artistId, following)
 
     /** Emits again when Spotify is connected or disconnected. */
     @OptIn(ExperimentalCoroutinesApi::class)

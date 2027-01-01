@@ -264,6 +264,9 @@ class FakeMusicRepository : MusicRepository {
     override fun getTracksByArtist(artistName: String): Flow<List<Track>> = flowOf(emptyList())
     override suspend fun getArtistTopSongs(artistName: String): Result<List<Track>> = Result.success(emptyList())
     override suspend fun getArtistLatestAlbums(artistName: String): Result<List<Album>> = Result.success(emptyList())
+    override suspend fun getSpotifyArtist(nameOrId: String): SpotifyArtistPage? = null
+    override suspend fun isFollowingOnSpotify(artistId: String): Boolean = false
+    override suspend fun setFollowingOnSpotify(artistId: String, following: Boolean): Result<Unit> = Result.success(Unit)
     override suspend fun searchOnline(query: String): Result<List<Track>> = Result.success(sampleTracks)
     override suspend fun toggleLike(trackId: String) {}
     override suspend fun toggleLikeTrack(track: Track) {}

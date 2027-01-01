@@ -1,5 +1,6 @@
 package com.vibevault.app.ui.viewmodel
 
+import com.vibevault.app.data.sources.playbackLabel
 import android.content.ComponentName
 import android.content.Context
 import android.util.Log
@@ -134,6 +135,24 @@ class PlayerViewModel @Inject constructor(
 
     private val _audioFormatInfo = MutableStateFlow<String>("160 kbps (OPUS)")
     val audioFormatInfo: StateFlow<String> = _audioFormatInfo.asStateFlow()
+
+    /** Goes up whenever the player loads other audio. */
+    private val audioChanges = MutableStateFlow(0)
+
+    /** Where the audio of the current song really comes from, for its details. */
+    val playbackSource: StateFlow<String> = combine(
+        currentTrack,
+        webEngine.state.map { it.track != null }.distinctUntilChanged(),
+        sources.sources,
+        audioChanges,
+    ) { track, onSpotify, all, _ ->
+        when {
+            onSpotify -> "Spotify"
+            track == null -> ""
+            track.source == "local" || track.localPath != null -> "Local file"
+            else -> streamResolver.sourceOf(track.id).let { if (it == null) "Not loaded yet" else all.playbackLabel(it) ?: "Removed add-on" }
+        }
+    }.flowOn(Dispatchers.IO).stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), "")
 
     private val _sleepTimerActive = MutableStateFlow(false)
     val sleepTimerActive: StateFlow<Boolean> = _sleepTimerActive.asStateFlow()
@@ -631,46 +650,25 @@ class PlayerViewModel @Inject constructor(
                 }
             }
             
-            override fun playNext(mediaItem: MediaItem) {
-                val track = mediaItemToTrack(mediaItem)
-                // Insert after current track
-                val q = queueManager.queueState.value.toMutableList()
-                val idx = queueManager.currentIndex.value
-                if (idx in q.indices) {
-                    q.add(idx + 1, track)
-                } else {
-                    q.add(track)
-                }
-                viewModelScope.launch { queueManager.setQueue(q, queueManager.currentIndex.value) }
-            }
-            
+            override fun playNext(mediaItem: MediaItem) = addTrackToQueue(mediaItem, insertNext = true)
+
             override fun addToQueue(mediaItem: MediaItem) {
                 val track = mediaItemToTrack(mediaItem)
                 viewModelScope.launch { queueManager.appendTracks(listOf(track)) }
                 streamResolver.preResolve(track.id, track.title, track.artist, track.durationMs)
             }
             
+            // One order for everybody in the room, whatever [insertNext] an older version sends.
             override fun addTrackToQueue(mediaItem: MediaItem, insertNext: Boolean) {
                 val track = mediaItemToTrack(mediaItem)
-                if (insertNext) {
-                    val q = queueManager.queueState.value.toMutableList()
-                    val idx = queueManager.currentIndex.value
-                    if (idx in q.indices) {
-                        q.add(idx + 1, track)
-                    } else {
-                        q.add(track)
-                    }
-                    viewModelScope.launch { queueManager.setQueue(q, queueManager.currentIndex.value) }
-                } else {
-                    viewModelScope.launch { queueManager.appendTracks(listOf(track)) }
-                }
+                viewModelScope.launch { queueManager.addToQueue(track, skipIfWaiting = true) }
                 streamResolver.preResolve(track.id, track.title, track.artist, track.durationMs)
             }
 
             override fun syncQueue(mediaItems: List<MediaItem>, currentIndex: Int) {
                 val tracks = mediaItems.map { mediaItemToTrack(it) }
                 viewModelScope.launch {
-                    queueManager.setQueue(tracks, currentIndex)
+                    queueManager.setQueue(tracks, currentIndex, keepQueued = true)
                 }
                 if (currentIndex in tracks.indices) {
                     val curr = tracks[currentIndex]
@@ -685,7 +683,9 @@ class PlayerViewModel @Inject constructor(
 
             override fun removeTrackFromQueue(mediaId: String) {
                 val q = queueManager.queueState.value
-                val idx = q.indexOfFirst { it.id == mediaId }
+                // The same song can also be playing, or have played.
+                val idx = (queueManager.currentIndex.value + 1 until q.size).firstOrNull { q[it].id == mediaId }
+                    ?: q.indexOfFirst { it.id == mediaId }
                 if (idx >= 0) {
                     queueManager.removeTrackAt(idx)
                 }
@@ -1061,20 +1061,12 @@ class PlayerViewModel @Inject constructor(
         }
     }
 
-    fun playNext(track: Track) {
-        if (listenTogetherManager.isInRoom) {
-            listenTogetherManager.addTrackToSharedQueue(track, insertNext = true)
-            return
-        }
-        queueManager.appendTrack(track)
-    }
-
     fun addToQueue(track: Track) {
         if (listenTogetherManager.isInRoom) {
             listenTogetherManager.addTrackToSharedQueue(track, insertNext = false)
             return
         }
-        queueManager.addToQueueEnd(track)
+        queueManager.addToQueue(track)
     }
 
     fun togglePlayPause() {
@@ -1190,30 +1182,9 @@ class PlayerViewModel @Inject constructor(
         stopAllPlayback()
     }
 
-    val playlists = musicRepository.getPlaylists()
-        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
-
     fun addTrackToPlaylist(playlistId: String, trackId: String) {
         viewModelScope.launch {
             musicRepository.addTrackToPlaylist(playlistId, trackId)
-        }
-    }
-
-    fun addTrackToPlaylistWithCheck(playlistId: String, trackId: String, context: android.content.Context) {
-        viewModelScope.launch {
-            val alreadyExists = musicRepository.isTrackInPlaylist(playlistId, trackId)
-            if (alreadyExists) {
-                android.widget.Toast.makeText(context, "Song is already in this playlist", android.widget.Toast.LENGTH_SHORT).show()
-            } else {
-                musicRepository.addTrackToPlaylist(playlistId, trackId)
-                android.widget.Toast.makeText(context, "Added to playlist", android.widget.Toast.LENGTH_SHORT).show()
-            }
-        }
-    }
-
-    fun createPlaylist(name: String) {
-        viewModelScope.launch {
-            musicRepository.createPlaylist(name)
         }
     }
 
@@ -1322,6 +1293,7 @@ class PlayerViewModel @Inject constructor(
     }
 
     fun updateAudioFormat(tracks: androidx.media3.common.Tracks? = player?.currentTracks) {
+        audioChanges.update { it + 1 }
         if (webEngine.isActive) {
             _audioFormatInfo.value = "Spotify"
             return

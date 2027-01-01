@@ -115,20 +115,22 @@ class StreamResolver internal constructor(
     }
 
     /** Whether the cached audio of [mediaId] came from the source called [sourceId]. */
-    fun isFrom(mediaId: String, sourceId: String): Boolean = cacheKeyIsFrom(streamCacheKey(mediaId), sourceId)
+    fun isFrom(mediaId: String, sourceId: String): Boolean = sourceOf(mediaId) == sourceId
 
-    private fun cacheKeyIsFrom(key: String, sourceId: String): Boolean {
+    /** The id of the source the cached audio of [mediaId] came from; null when nothing of it was loaded yet. */
+    fun sourceOf(mediaId: String): String? = sourceOfKey(streamCacheKey(mediaId))
+
+    private fun sourceOfKey(key: String): String? {
         val metadata = mediaCache.get().getContentMetadata(key)
-        val source = metadata.get(SOURCE_ID_KEY, null as String?)
+        return metadata.get(SOURCE_ID_KEY, null as String?)
             // Cached before sources had names, when there was only JioSaavn besides YouTube.
-            ?: metadata.get(SOURCE_TAG_KEY, null as String?)?.takeUnless { it.startsWith("yt:") }?.let { JIOSAAVN_SOURCE }
-        return source == sourceId
+            ?: metadata.get(SOURCE_TAG_KEY, null as String?)?.let { if (it.startsWith("yt:")) YOUTUBE_SOURCE else JIOSAAVN_SOURCE }
     }
 
     /** Deletes all cached audio of a source that was switched off or removed. */
     suspend fun evictSource(sourceId: String) = withContext(Dispatchers.IO) {
         val cache = mediaCache.get()
-        cache.keys.toList().filter { cacheKeyIsFrom(it, sourceId) }.forEach(cache::removeResource)
+        cache.keys.toList().filter { sourceOfKey(it) == sourceId }.forEach(cache::removeResource)
     }
 
     /** Deletes the cached audio bytes. Only safe while no player is reading them. */
